@@ -1,5 +1,15 @@
 # Platform acceptance
 
+## 0.3.0 host-key, password and icon verification
+
+On 30 November 2026, the final macOS source suite passed **175 tests and 7 subtests in 29.88 seconds** on macOS 27.2.1 Apple Silicon with Python 3.14.4. Checks cover changed SSH/SFTP host keys, explicit approval and rejection, revocation preservation, stale approvals, save/activation failure, reconnect cancellation and saved-password visibility. Network tests use loopback services and synthetic workspaces.
+
+Native Cocoa form checks at Retina 2× verified group and custom-device Show/Hide controls, masking, inheritance guidance, changed-key Cancel/Replace, encrypted reopen and icon loading. The Mac DMG passed image verification, read-only mounting, Applications shortcut inspection, copied-app deep/strict signature verification and native demo launch. The app's icon resource matches the generated ICNS asset. Captured source/asset/notice hashes remained unchanged during the build. The app retains an ad hoc signature and is not notarised.
+
+Windows releases use the dedicated `release-windows.yml` workflow with exact CPython 3.14.8 x64 and the existing verified dependency pins. The workflow verifies runtime versions against the notices, runs the full suite, builds the standalone EXE and checks its PE architecture, version, icon and embedded runtime/notices before isolated demo launches. It uploads evidence and the executable for explicit publication; it does not publish a GitHub release itself. Completed run results are recorded in the release notes. Hosted-runner execution does not establish conventional desktop hardware or physical keyboard/clipboard acceptance.
+
+The existing Windows VM's guest-command service was unresponsive during this stage; no test success is claimed from that attempt. Its initial running state and idle-pause setting were preserved. No production device, real vault or runtime upgrade was used for release validation. Workspace and recordings formats are unchanged from 0.2.0.
+
 ## 0.2.0 group/device vault verification
 
 On 25 October 2026, the 0.2.0 source passed **133 tests and 7 subtests on each platform**, with no failures or skips: macOS 26.5.1 Apple Silicon, Python 3.14.4 (27.32 seconds); Windows 11 ARM64 10.0.22621.4317 using x64 Python 3.14.8 under emulation (126.41 seconds). Evidence is retained in `artifacts/macos-0.2.0-tests.xml` and `artifacts/windows-0.2.0-beta.1-tests.xml`. Removing the Beta UI wording for stable publication subsequently passed 17 focused GUI tests; application behaviour was unchanged.

@@ -10,6 +10,7 @@ from PyInstaller.utils.win32.versioninfo import (
 )
 
 release_version = tomllib.loads((Path(SPECPATH) / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+assets_path = Path(SPECPATH) / 'pint_terminal' / 'assets'
 version_tuple = tuple(int(part) for part in release_version.split('.')) + (0,)
 executable_name = f'PiNT-Terminal-{release_version}-Windows-x64'
 version_info = VSVersionInfo(
@@ -34,7 +35,8 @@ version_info = VSVersionInfo(
 a = Analysis(
     ['run.py'],
     pathex=[], binaries=[],
-    datas=[(str(Path(SPECPATH) / 'third_party'), 'third_party')],
+    datas=[(str(Path(SPECPATH) / 'third_party'), 'third_party'),
+           (str(assets_path), 'pint_terminal/assets')],
     hiddenimports=collect_submodules('pyte'),
     hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=[],
     noarchive=False, optimize=0,
@@ -47,4 +49,5 @@ exe = EXE(
     strip=False, upx=False, console=False,
     disable_windowed_traceback=False,
     version=version_info,
+    icon=str(assets_path / 'pint-terminal.ico'),
 )

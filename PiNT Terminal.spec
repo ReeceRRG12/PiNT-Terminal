@@ -4,6 +4,7 @@ from pathlib import Path
 import tomllib
 
 release_version = tomllib.loads((Path(SPECPATH) / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+assets_path = Path(SPECPATH) / 'pint_terminal' / 'assets'
 
 hiddenimports = []
 hiddenimports += collect_submodules('pyte')
@@ -13,7 +14,8 @@ a = Analysis(
     ['run.py'],
     pathex=[],
     binaries=[],
-    datas=[(str(Path(SPECPATH) / 'third_party'), 'third_party')],
+    datas=[(str(Path(SPECPATH) / 'third_party'), 'third_party'),
+           (str(assets_path), 'pint_terminal/assets')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -40,6 +42,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=str(assets_path / 'pint-terminal.ico'),
 )
 coll = COLLECT(
     exe,
@@ -53,7 +56,7 @@ coll = COLLECT(
 app = BUNDLE(
     coll,
     name='PiNT Terminal.app',
-    icon=None,
+    icon=str(assets_path / 'pint-terminal.icns'),
     bundle_identifier='com.pinetworktools.terminal',
     version=release_version,
     info_plist={'CFBundleVersion': release_version},

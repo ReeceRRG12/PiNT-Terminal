@@ -1,6 +1,7 @@
 """Integration checks for Qt forms, the encrypted workspace and live transport."""
 
 import asyncio
+import asyncssh
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
 from pint_terminal.app import GroupDialog, HostDialog, MainWindow, SessionPane
-from pint_terminal.transport import SessionWorker
+from pint_terminal.transport import SessionWorker, _HostKeyClient, trust_host_key
 from pint_terminal.models import Group, Host
 from pint_terminal.recordings import RecordStore
 from pint_terminal.vault import Workspace
@@ -128,6 +129,170 @@ def test_main_window_filters_selects_and_saves(window, ui_workspace):
     window.save_workspace()
     restored = Workspace.open(ui_workspace.path, "integration passphrase")
     assert restored.hosts[0].name == "Updated core switch"
+
+
+@pytest.fixture
+def changed_key(window, ui_workspace):
+    host = ui_workspace.hosts[0]
+    previous = asyncssh.generate_private_key("ssh-ed25519")
+    replacement = asyncssh.generate_private_key("ssh-ed25519")
+    trust_host_key(host, window.known_hosts_path, previous.export_public_key().decode())
+    ui_workspace.settings["known_hosts"] = window.known_hosts_path.read_text()
+    ui_workspace.save()
+    verifier = _HostKeyClient(window.known_hosts_path)
+    verifier.validate_host_public_key(host.address, host.address, host.port, replacement.convert_to_public())
+    return host, verifier.problem
+
+
+def answer_changed_key(monkeypatch, approve, captured=None):
+    def execute(prompt):
+        assert prompt.defaultButton() == prompt.button(QMessageBox.Cancel)
+        assert prompt.escapeButton() == prompt.button(QMessageBox.Cancel)
+        assert prompt.textFormat() == Qt.PlainText
+        if captured is not None:
+            captured.append(prompt.text())
+        selected = next(button for button in prompt.buttons()
+                        if button.text() == "Replace key") if approve else prompt.button(QMessageBox.Cancel)
+        selected.click()
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", execute)
+
+
+@pytest.mark.parametrize("approve", [False, True])
+def test_changed_key_prompt_verifies_and_persists_only_approval(window, ui_workspace, changed_key, monkeypatch, approve):
+    host, change = changed_key
+    original = window.known_hosts_path.read_bytes()
+    messages = []
+    answer_changed_key(monkeypatch, approve, messages)
+    assert window.confirm_changed_key(host, change) is approve
+    assert f"{host.address}:{host.port}" in messages[0]
+    assert change.fingerprint in messages[0]
+    assert all(fingerprint in messages[0] for fingerprint in change.previous_fingerprints)
+    current = window.known_hosts_path.read_bytes()
+    restored = Workspace.open(ui_workspace.path, "integration passphrase")
+    assert restored.settings["known_hosts"] == window.known_hosts_path.read_text()
+    assert (current != original) is approve
+    if approve:
+        assert change.public_key.strip() in current.decode()
+        assert change.public_key.strip().encode() not in ui_workspace.path.read_bytes()
+
+
+def test_changed_key_failed_vault_save_preserves_live_and_saved_trust(window, ui_workspace, changed_key, monkeypatch, notices):
+    host, change = changed_key
+    original = window.known_hosts_path.read_bytes()
+    original_text = window.known_hosts_path.read_text()
+    original_vault = ui_workspace.path.read_bytes()
+    answer_changed_key(monkeypatch, True)
+    with monkeypatch.context() as failing:
+        def fail_save():
+            assert window.known_hosts_path.read_bytes() == original
+            raise OSError("Synthetic disk failure")
+        failing.setattr(ui_workspace, "save", fail_save)
+        assert not window.confirm_changed_key(host, change)
+    assert window.known_hosts_path.read_bytes() == original
+    assert ui_workspace.settings["known_hosts"] == original_text
+    assert ui_workspace.path.read_bytes() == original_vault
+    assert notices[-1] == ("Cannot save host key", "Synthetic disk failure")
+
+
+def test_changed_key_activation_failure_rolls_back_saved_trust(window, ui_workspace, changed_key, monkeypatch):
+    host, change = changed_key
+    original = window.known_hosts_path.read_bytes()
+    original_text = window.known_hosts_path.read_text()
+    answer_changed_key(monkeypatch, True)
+    real_replace = os.replace
+    def fail_activation(source, target):
+        if Path(target) == window.known_hosts_path:
+            raise OSError("Synthetic activation failure")
+        return real_replace(source, target)
+    monkeypatch.setattr(os, "replace", fail_activation)
+    assert not window.confirm_changed_key(host, change)
+    assert window.known_hosts_path.read_bytes() == original
+    assert Workspace.open(ui_workspace.path, "integration passphrase").settings["known_hosts"] == original_text
+
+
+def test_changed_key_stale_prompt_preserves_newer_trust(window, ui_workspace, changed_key, monkeypatch, notices):
+    host, change = changed_key
+    with window.known_hosts_path.open("a") as stream:
+        stream.write("# Another approval changed trust\n")
+    current = window.known_hosts_path.read_bytes()
+    answer_changed_key(monkeypatch, True)
+    assert not window.confirm_changed_key(host, change)
+    assert window.known_hosts_path.read_bytes() == current
+    assert "trust has changed" in notices[-1][1]
+
+
+def test_changed_key_cleanup_failure_keeps_committed_trust_consistent(window, ui_workspace, changed_key, monkeypatch):
+    import tempfile
+    host, change = changed_key
+    answer_changed_key(monkeypatch, True)
+    real_temporary_directory = tempfile.TemporaryDirectory
+    class CleanupFailure:
+        def __init__(self, **kwargs):
+            self.directory = real_temporary_directory(**kwargs)
+        def __enter__(self):
+            return self.directory.__enter__()
+        def __exit__(self, *args):
+            self.directory.__exit__(*args)
+            raise OSError("Synthetic cleanup failure")
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", CleanupFailure)
+    assert window.confirm_changed_key(host, change)
+    current = window.known_hosts_path.read_text()
+    assert change.public_key.strip() in current
+    assert ui_workspace.settings["known_hosts"] == current
+    assert Workspace.open(ui_workspace.path, "integration passphrase").settings["known_hosts"] == current
+
+
+@pytest.mark.parametrize("approve", [False, True])
+def test_terminal_changed_key_reconnects_only_after_approval(window, changed_key, monkeypatch, approve):
+    host, change = changed_key
+    monkeypatch.setattr(SessionWorker, "start", lambda _self: None)
+    pane = SessionPane(window, host)
+    window.sessions.append(pane)
+    monkeypatch.setattr(window, "confirm_changed_key", lambda *_: approve)
+    pane.worker.changed_host_key.emit(change)
+    assert pane.approval_reconnect_timer.isActive() is approve
+    pane.approval_reconnect_timer.stop()
+    pane.closed_record = True
+    pane.worker.changed_host_key.emit(change)
+    assert not pane.approval_reconnect_timer.isActive()
+    pane.closed_record = False
+
+
+def test_disconnect_cancels_pending_key_approval_reconnect(window, changed_key, monkeypatch, qt_app):
+    from PySide6.QtTest import QTest
+    host, change = changed_key
+    monkeypatch.setattr(SessionWorker, "start", lambda _self: None)
+    pane = SessionPane(window, host)
+    window.sessions.append(pane)
+    original_worker = pane.worker
+    prompts = []
+    monkeypatch.setattr(window, "confirm_changed_key", lambda *_: prompts.append(change) or True)
+    pane.worker.changed_host_key.emit(change)
+    assert pane.approval_reconnect_timer.isActive()
+    pane.disconnect()
+    assert not pane.approval_reconnect_timer.isActive()
+    pane.worker.changed_host_key.emit(change)
+    QTest.qWait(250)
+    assert prompts == [change]
+    assert pane.worker is original_worker
+
+
+@pytest.mark.parametrize("approve", [False, True])
+def test_sftp_changed_key_uses_same_approval_and_requires_retry(window, changed_key, monkeypatch, approve):
+    host, change = changed_key
+    calls = []
+    def confirm(profile, error):
+        calls.append((profile, error))
+        return approve
+    monkeypatch.setattr(window, "confirm_changed_key", confirm)
+    window.transfer_cancelled = False
+    window.transfer_error(host, change)
+    assert calls == [(host, change)]
+    assert window.transfer_status.text() == ("Host key replaced. Connect again to continue." if approve else str(change))
+    window.transfer_cancelled = True
+    window.transfer_error(host, change)
+    assert len(calls) == 1
 
 
 def test_empty_groups_remain_visible_and_group_search_includes_children(window, ui_workspace):

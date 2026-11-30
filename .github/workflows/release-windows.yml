@@ -1,0 +1,37 @@
+name: Verify and build Windows release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.8'
+          architecture: x64
+      - name: Install the verified Windows dependencies
+        run: |
+          python -m pip install -r requirements-verified-windows.txt
+          python -m pip install --no-deps --no-build-isolation -e .
+          python -m pip check
+      - name: Test, build and verify the standalone executable
+        run: python scripts/verify_windows_release.py
+      - name: Retain executable and diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-${{ github.sha }}
+          path: |
+            dist/*/PiNT-Terminal-*-Windows-x64.exe
+            artifacts/windows-release/
+          if-no-files-found: warn
+          retention-days: 14

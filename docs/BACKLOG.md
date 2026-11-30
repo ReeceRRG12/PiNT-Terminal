@@ -4,6 +4,8 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.3.0 adds explicit replacement approval for changed SSH/SFTP host keys, Show/Hide saved passwords in group and custom-device settings, and a generated app icon wired into the runtime and Mac/Windows build specifications. Platform checks and release-specific evidence are recorded in `PLATFORM_ACCEPTANCE.md` and the release notes. Windows release builds use a separate workflow with the verified runtime and matching notices.
+
 Version 0.2.0 includes the group/device vault, shared group credentials and device overrides. Automated Mac/Windows suites, native GUI checks and synthetic workspace migration/portability pass. Conventional x64 hardware, real-device acceptance and signed distribution remain separate checks.
 
 1. Complete extended interactive Windows acceptance: physical keyboard layouts, native clipboard, scaling and extracted-package launch on a conventional x64 PC. Automated suites and synthetic Mac/Windows workspace round trips now pass in the Parallels VM.

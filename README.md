@@ -1,13 +1,13 @@
 # PiNT Terminal
 
-A Python desktop terminal for macOS and Windows, using the PiNT Desktop navy and teal design language. Version 0.2.0 organises the vault as groups containing devices, with shared group credentials and optional custom credentials per device.
+A Python desktop terminal for macOS and Windows, using the PiNT Desktop navy and teal design language. The vault is organised as groups containing devices, with shared group credentials and optional custom credentials per device. Version 0.3.0 adds approval for changed SSH host keys, Show/Hide controls for saved passwords and a new app icon.
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.2.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.2.0).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.3.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.3.0).
 
-- **macOS Apple Silicon:** open `PiNT-Terminal-0.2.0-macOS-arm64.dmg`, drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows:** download and run `PiNT-Terminal-0.2.0-Windows-x64.exe`. This is a self-contained executable; Python and a separate runtime folder are not required. The local Windows build was tested under x64 emulation in a Windows 11 ARM64 VM.
+- **macOS Apple Silicon:** open `PiNT-Terminal-0.3.0-macOS-arm64.dmg`, drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows:** download and run `PiNT-Terminal-0.3.0-Windows-x64.exe`. This is a self-contained executable; Python and a separate runtime folder are not required. Release builds use a Windows x64 runner with the verified Python and dependency versions.
 
 Windows is unsigned; macOS uses a local development signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
@@ -50,7 +50,8 @@ python -m pint_terminal --demo
 - Disk-backed terminal scrollback with no fixed historical row limit. Only the active screen and visible historical rows are kept by the renderer. Available disk space is the practical limit.
 - Encrypted output recordings which remain readable after disconnecting or restarting the application. Raw transcripts can be exported explicitly.
 - SSH keepalives, cancellable reconnect backoff and manual reconnect. Clean SSH logout stops automatic reconnect. Input is never queued for replay across connections.
-- SSH password, unencrypted private-key file and SSH-agent authentication. Unknown keys require fingerprint approval; changed keys are blocked.
+- SSH password, unencrypted private-key file and SSH-agent authentication. Unknown keys require fingerprint approval. Changed keys show the saved and new fingerprints and require explicit approval before replacement; revoked keys remain blocked.
+- Show/Hide password controls in group and custom-device settings. Passwords start masked and remain encrypted in the workspace.
 - Dual-pane local/remote browsing, single-file uploads and downloads, new remote folders, progress and cancellation. Downloads use a temporary file and replace the destination only after success.
 - A manually started, read-only TFTP host serving a selected folder. Defaults to localhost on UDP 1069. Files outside the root and symbolic links are rejected.
 - Portable encrypted workspace export/import, including profiles, trusted host keys, window settings and recordings.
@@ -66,6 +67,10 @@ python -m pint_terminal --demo
 Use **Lock & close** to disconnect, save and close the application. Reopening requires the workspace passphrase. Window size and the selected section are restored. Saved profiles move between devices; live network connections and remote shell processes do not migrate.
 
 Group credentials apply as a complete set, including blank fields. Custom credentials also form a complete set: a blank custom password or key never falls back to the group. Changing a group updates the defaults used by new sessions and file operations. Existing terminal tabs keep their connection details through reconnects; open a new tab to use updated credentials. Move a device by changing its group in **Edit device**. Groups can be renamed, and empty groups can be deleted.
+
+To view a saved password, open **Edit group** for shared credentials or **Edit device** for custom credentials, then choose **Show** beside the password. Choose **Hide** to mask it again. Closing the form masks the password; revealing it does not change its value.
+
+When a switch's SSH host key changes, PiNT displays the saved and new fingerprints. Verify the new fingerprint before choosing **Replace key**. **Cancel** preserves the saved key and leaves the connection blocked. Approval saves the replacement in the encrypted workspace before reconnecting the terminal. For SFTP, connect again after approval to retry the file operation. The prompt supports PiNT's individual host entries; imported shared patterns or authority trust require separate management and remain blocked.
 
 Older workspaces open with their existing device credentials preserved as **Custom credentials**. Select **Use group credentials** for devices that should share the defaults. On first save, the app keeps an encrypted copy of the original vault before upgrading its format. Upgraded workspaces and their exports require version 0.2.0 or a later compatible release; published 0.1.1 cannot open them. Recordings retain their existing format.
 
@@ -88,7 +93,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 
 ## Current limits
 
-- Source execution and loopback protocol tests pass on macOS Apple Silicon and Windows 11 ARM64 using x64 Python under emulation. Native Windows ARM64, Intel macOS and real network-device compatibility remain unverified. See `docs/PLATFORM_ACCEPTANCE.md` for packaging and acceptance evidence.
+- Release validation covers macOS Apple Silicon and Windows x64, using synthetic workspaces and loopback services. The Windows release workflow pins the runtime to match the bundled notices and checks the standalone executable before upload. Native Windows ARM64, Intel macOS, conventional Windows x64 hardware and real network-device compatibility remain unverified. See `docs/PLATFORM_ACCEPTANCE.md` and the release notes for version-specific evidence.
 - The terminal is based on pyte with additional alternate-screen and history handling. It is not a full xterm implementation. Mouse reporting, complex IME behaviour, terminal graphics and full Unicode/reflow compatibility are not claimed.
 - The recording reader is a paged CLI transcript, not a full-screen or timed replay. Page boundaries may repeat the unfinished line as context. Backward navigation reconstructs prior control state and can be slower on very large recordings. Preview lines are bounded to 16,384 display columns and 64 code points per cell; omitted text is marked explicitly, while raw output remains intact. Searching across an entire archive, retention controls and recording deletion are not implemented.
 - Reconnect creates a fresh remote session. It cannot restore a lost shell process; use a remote multiplexer when that is required. Telnet cannot reliably distinguish logout from a dropped TCP connection, so automatic reconnect is a per-profile choice.
@@ -103,10 +108,10 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.2.0 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.3.0 "PiNT Terminal.spec"
 ```
 
-On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual build workflow produces validation archives; release packaging uses the verified platform runtimes and their matching notices.
+On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.
 
 Tests use temporary workspaces and local loopback servers, with no production-device access. Qt tests run offscreen. Build on each target operating system; PyInstaller is not a cross-compiler. Build from the saved specification to retain the app identifier and version metadata. The macOS development bundle is not a notarised distribution release. [GitHub verification passed on macOS and Windows with Python 3.12](https://github.com/ReeceRRG12/PiNT-Terminal/actions/runs/40095170700) for the initial beta source.
 

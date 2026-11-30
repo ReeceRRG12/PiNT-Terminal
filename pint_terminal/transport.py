@@ -5,6 +5,7 @@ import asyncio
 from ipaddress import ip_address
 import os
 import struct
+import tempfile
 import threading
 from pathlib import Path
 
@@ -23,12 +24,34 @@ class UnknownHostKey(Exception):
 class ChangedHostKey(Exception):
     """An existing host has presented a different SSH identity."""
 
+    def __init__(self, message, *, fingerprint="", public_key="",
+                 previous_fingerprints=(), host="", address="", port=22,
+                 trust_snapshot=None):
+        super().__init__(message)
+        self.fingerprint = fingerprint
+        self.public_key = public_key
+        self.previous_fingerprints = tuple(previous_fingerprints)
+        self.host, self.address, self.port = host, address, port
+        self.trust_snapshot = trust_snapshot
+
+
+_TRUST_LOCK = threading.RLock()
+
 
 def _match_known_hosts(path, host, address, port):
-    if not Path(path).exists():
-        return ((),) * 7
-    known_hosts = asyncssh.read_known_hosts(str(path))
+    with _TRUST_LOCK:
+        content = Path(path).read_text(encoding="utf-8") if Path(path).exists() else ""
+    return _match_known_hosts_text(content, host, address, port)
+
+
+def _match_known_hosts_text(content, host, address, port):
+    known_hosts = asyncssh.import_known_hosts(content)
+    port = None if port == 22 else port
     result = list(known_hosts.match(host, address, port))
+    # A more specific trusted key must not hide an unported revocation.
+    unported = known_hosts.match(host, address, None)
+    for index in (2, 4, 6):
+        result[index] = list(result[index]) + [item for item in unported[index] if item not in result[index]]
     # AsyncSSH's unported fallback can discard an entry containing only a
     # port-specific revocation. Match the qualified name directly, without
     # fallback, and retain revocations alongside any fallback trusted keys.
@@ -47,8 +70,13 @@ def _known_keys(path, host, address, port):
 
 def trust_host_key(host, path: Path, exported_key: str):
     """Append a user-approved key. Never replace a previously trusted key."""
+    with _TRUST_LOCK:
+        _trust_host_key(host, path, exported_key)
+
+
+def _trust_host_key(host, path: Path, exported_key: str):
     address, port = host.address, int(host.port)
-    if any(c.isspace() for c in address) or any(c in address for c in ",[]"):
+    if any(c.isspace() for c in address) or any(c in address for c in ",[]*?|!/\x00"):
         raise ValueError("Invalid SSH host address")
     key = asyncssh.import_public_key(exported_key)
     # Approval is bound to the profile's hostname (or literal IP). No resolved
@@ -73,14 +101,98 @@ def trust_host_key(host, path: Path, exported_key: str):
         file.write(f"{name} {key.export_public_key().decode().strip()}\n")
 
 
+def _replacement_contents(snapshot, host, address, port, key):
+    """Prepare a narrow replacement without changing other endpoints' trust."""
+    if not host or any(c.isspace() for c in host) or any(c in host for c in ",[]*?|!/\x00"):
+        raise ValueError("Invalid SSH host address")
+    content = snapshot.decode("utf-8")
+    matched = _match_known_hosts_text(content, host, address, port)
+    known, authorities, revoked = matched[:3]
+    if key in revoked:
+        raise ValueError("This SSH host key is revoked and cannot be approved.")
+    if authorities or matched[3] or matched[5]:
+        raise ValueError("This host uses certificate authority trust. Update that trust entry before reconnecting.")
+    if not known or key in known:
+        raise ValueError("SSH trust has changed. Connect again to verify the current host key.")
+    name = host if port == 22 else f"[{host}]:{port}"
+    lines = []
+    for line in content.splitlines(keepends=True):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "@")):
+            lines.append(line)
+            continue
+        pattern, data = stripped.split(None, 1)
+        matched = _match_known_hosts_text(line, host, address, port)[0]
+        if any(item in known for item in matched) and any(c in pattern for c in "*?|/!"):
+            raise ValueError("This host uses a shared SSH trust pattern. Update that trust entry before reconnecting.")
+        names = pattern.split(",")
+        if name in names:
+            remaining = [item for item in names if item != name]
+            if remaining:
+                lines.append(f"{','.join(remaining)} {data}\n")
+        else:
+            lines.append(line)
+    updated = "".join(lines)
+    if updated and not updated.endswith("\n"):
+        updated += "\n"
+    updated += f"{name} {key.export_public_key().decode().strip()}\n"
+    new_known, new_authorities, new_revoked = _match_known_hosts_text(updated, host, address, port)[:3]
+    if new_authorities or key in new_revoked or not new_known or any(item != key for item in new_known):
+        raise ValueError("This host has additional SSH trust entries. Update those entries before reconnecting.")
+    return updated.encode("utf-8")
+
+
+def replace_host_key(host, path: Path, change: ChangedHostKey):
+    """Replace only the exact observed identity after explicit user approval."""
+    if not change.public_key or change.trust_snapshot is None:
+        raise ValueError("This SSH host key cannot be replaced from this prompt.")
+    if (host.address, int(host.port)) != (change.host, change.port):
+        raise ValueError("The SSH destination has changed. Connect again before replacing its key.")
+    key = asyncssh.import_public_key(change.public_key)
+    if key.get_fingerprint() != change.fingerprint:
+        raise ValueError("The SSH host key does not match the approved fingerprint.")
+    path = Path(path)
+    with _TRUST_LOCK:
+        if not path.exists() or path.read_bytes() != change.trust_snapshot:
+            raise ValueError("SSH trust has changed. Connect again before replacing its key.")
+        updated = _replacement_contents(change.trust_snapshot, change.host,
+                                        change.address, change.port, key)
+        fd, temporary = tempfile.mkstemp(prefix=".known-hosts-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(updated)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+
 class _HostKeyClient(asyncssh.SSHClient):
     def __init__(self, path):
-        self.path, self.problem = path, None
+        self.path, self.problem = Path(path), None
 
     def validate_host_public_key(self, host, addr, port, key):
-        known, authorities, revoked = _known_keys(self.path, host, addr, port)
-        if known or authorities or key in revoked:
-            self.problem = ChangedHostKey("SSH host key changed. Connection blocked; verify the device identity.")
+        key = key.convert_to_public()
+        with _TRUST_LOCK:
+            snapshot = self.path.read_bytes() if self.path.exists() else b""
+        known, authorities, revoked = _match_known_hosts_text(snapshot.decode("utf-8"), host, addr, port)[:3]
+        if key in revoked:
+            self.problem = ChangedHostKey("This SSH host key is revoked. Connection blocked.")
+        elif authorities:
+            self.problem = ChangedHostKey("SSH host identity does not match its trusted authority. Connection blocked.")
+        elif known:
+            try:
+                _replacement_contents(snapshot, host, addr, port, key)
+            except ValueError as exc:
+                self.problem = ChangedHostKey(str(exc))
+            else:
+                self.problem = ChangedHostKey(
+                    "SSH host key changed. Verify the device identity before replacing its saved key.",
+                    fingerprint=key.get_fingerprint(), public_key=key.export_public_key().decode(),
+                    previous_fingerprints=tuple(dict.fromkeys(item.get_fingerprint() for item in known)),
+                    host=host, address=addr, port=port, trust_snapshot=snapshot)
         else:
             self.problem = UnknownHostKey(key.get_fingerprint(), key.export_public_key().decode())
         return False
@@ -112,6 +224,7 @@ class SessionWorker(QThread):
     status = Signal(str)
     error = Signal(str)
     host_key = Signal(str, str)
+    changed_host_key = Signal(object)
     ended = Signal()
 
     def __init__(self, host, known_hosts_path: Path, parent=None):
@@ -170,7 +283,15 @@ class SessionWorker(QThread):
                 self._final_status = "Host key approval required"
                 self.host_key.emit(exc.fingerprint, exc.public_key)
                 return
-            except (ChangedHostKey, asyncssh.HostKeyNotVerifiable, asyncssh.PermissionDenied,
+            except ChangedHostKey as exc:
+                if exc.public_key:
+                    self._final_status = "Host key replacement approval required"
+                    self.changed_host_key.emit(exc)
+                else:
+                    self._final_status = f"Connection failed: {exc}"
+                    self.error.emit(str(exc))
+                return
+            except (asyncssh.HostKeyNotVerifiable, asyncssh.PermissionDenied,
                     asyncssh.KeyImportError, ValueError) as exc:
                 self._final_status = f"Connection failed: {exc}"
                 self.error.emit(str(exc))

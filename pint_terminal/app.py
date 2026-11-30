@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSettings, QSize
-from PySide6.QtGui import QFont, QCloseEvent, QAction, QKeySequence
+from PySide6.QtGui import QFont, QCloseEvent, QAction, QKeySequence, QIcon
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QLineEdit,
     QComboBox, QSpinBox, QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
@@ -29,7 +29,7 @@ from .vault import Workspace
 from .recordings import RecordStore
 from .transcript import TranscriptRenderer
 from .terminal import TerminalWidget
-from .transport import SessionWorker, trust_host_key
+from .transport import ChangedHostKey, SessionWorker, replace_host_key, trust_host_key
 from .transfers import TransferClient, UnknownHostKey
 from .tftp import TFTPServer
 from .theme import apply_theme
@@ -194,6 +194,11 @@ class SessionPane(QWidget):
         self.closed_record = False
         self.recording_error = None
         self._closing = False
+        self._connection_requested = False
+        self.approval_reconnect_timer = QTimer(self)
+        self.approval_reconnect_timer.setSingleShot(True)
+        self.approval_reconnect_timer.setInterval(200)
+        self.approval_reconnect_timer.timeout.connect(self.reconnect)
         self._output_queue = queue.Queue(maxsize=16)
         self.storage_error.connect(self.recording_failed)
         self.output_timer = QTimer(self)
@@ -236,6 +241,7 @@ class SessionPane(QWidget):
     def start(self):
         if self.worker and self.worker.isRunning():
             return
+        self._connection_requested = True
         self.worker = SessionWorker(self.host, self.main.known_hosts_path, self)
         # Persist synchronously in the transport thread. Only rendering is queued,
         # so closing a window cannot discard output waiting for the GUI event loop.
@@ -243,6 +249,7 @@ class SessionPane(QWidget):
         self.worker.status.connect(self.status_changed)
         self.worker.error.connect(self.show_error)
         self.worker.host_key.connect(self.unknown_key)
+        self.worker.changed_host_key.connect(self.changed_key)
         self.worker.ended.connect(self.ended)
         self.terminal.input_ready.connect(self.worker.send)
         self.terminal.resized.connect(self.worker.resize)
@@ -299,10 +306,18 @@ class SessionPane(QWidget):
         self.terminal.set_connected(False)
 
     def unknown_key(self, fingerprint, public_key):
-        if self.closed_record:
+        if self.closed_record or not self._connection_requested:
             return
         if self.main.confirm_key(self.host, fingerprint, public_key):
-            QTimer.singleShot(200, self.reconnect)
+            if self._connection_requested and not self.closed_record:
+                self.approval_reconnect_timer.start()
+
+    def changed_key(self, change):
+        if self.closed_record or not self._connection_requested:
+            return
+        if self.main.confirm_changed_key(self.host, change):
+            if self._connection_requested and not self.closed_record:
+                self.approval_reconnect_timer.start()
 
     def ended(self):
         if self.closed_record:
@@ -324,11 +339,14 @@ class SessionPane(QWidget):
         self.main.statusBar().showMessage("Session stopped because its recording could not be saved.")
 
     def disconnect(self):
+        self._connection_requested = False
+        self.approval_reconnect_timer.stop()
         if self.worker:
             self.worker.disconnect()
         self.terminal.set_connected(False)
 
     def reconnect(self):
+        self.approval_reconnect_timer.stop()
         if self.closed_record:
             return
         try:
@@ -338,6 +356,7 @@ class SessionPane(QWidget):
             return
         self.recording_error = None
         self._closing = False
+        self._connection_requested = True
         if self.worker and self.worker.isRunning():
             self.worker.reconnect()
         else:
@@ -826,12 +845,67 @@ class MainWindow(QMainWindow):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return False
+        return self.save_host_key(lambda path: trust_host_key(host, path, public_key))
+
+    def confirm_changed_key(self, host, change):
+        if not change.public_key:
+            QMessageBox.warning(self, "SSH connection blocked", str(change))
+            return False
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle("SSH host key changed")
+        prompt.setIcon(QMessageBox.Warning)
+        prompt.setTextFormat(Qt.PlainText)
+        previous = "\n".join(change.previous_fingerprints)
+        prompt.setText(f"The SSH host key for {host.address}:{host.port} has changed.\n\n"
+                       f"Saved fingerprint(s):\n{previous}\n\n"
+                       f"New fingerprint:\n{change.fingerprint}\n\n"
+                       "This can follow a switch reset or key rotation, but can also mean you are connecting to a different device. "
+                       "Verify the new fingerprint with the device administrator before replacing the saved key.")
+        replace_button = prompt.addButton("Replace key", QMessageBox.AcceptRole)
+        cancel_button = prompt.addButton(QMessageBox.Cancel)
+        prompt.setDefaultButton(cancel_button)
+        prompt.setEscapeButton(cancel_button)
+        prompt.exec()
+        if prompt.clickedButton() != replace_button:
+            return False
+        return self.save_host_key(lambda path: replace_host_key(host, path, change))
+
+    def save_host_key(self, update):
+        # Stage trust separately so active connections cannot see an approval
+        # until it has been saved in the encrypted workspace.
+        had_setting = "known_hosts" in self.workspace.settings
+        previous = self.workspace.settings.get("known_hosts", "")
+        saved = False
+        activated = False
         try:
-            trust_host_key(host, self.known_hosts_path, public_key)
-            self.workspace.settings["known_hosts"] = self.known_hosts_path.read_text(encoding="utf-8")
-            self.save_workspace()
+            with tempfile.TemporaryDirectory(dir=self.runtime_dir.name) as folder:
+                staged = Path(folder) / "known_hosts"
+                staged.write_bytes(self.known_hosts_path.read_bytes())
+                os.chmod(staged, 0o600)
+                update(staged)
+                self.workspace.settings["known_hosts"] = staged.read_text(encoding="utf-8")
+                self.save_workspace()
+                saved = True
+                os.replace(staged, self.known_hosts_path)
+                activated = True
             return True
         except Exception as exc:
+            # Once both copies are committed, temporary-directory cleanup
+            # must not roll the vault back behind the live trust file.
+            if activated:
+                return True
+            if had_setting:
+                self.workspace.settings["known_hosts"] = previous
+            else:
+                self.workspace.settings.pop("known_hosts", None)
+            if saved:
+                try:
+                    self.workspace.save()
+                except Exception as rollback_error:
+                    QMessageBox.warning(self, "Cannot restore saved host key",
+                        f"The new key was saved but could not be activated. The connection remains blocked.\n\n"
+                        f"Could not restore the previous saved key: {rollback_error}")
+                    return False
             QMessageBox.warning(self, "Cannot save host key", str(exc))
             return False
 
@@ -1076,6 +1150,9 @@ class MainWindow(QMainWindow):
         if isinstance(exc, UnknownHostKey):
             if self.confirm_key(host, exc.fingerprint, exc.public_key):
                 self.transfer_status.setText("Host key saved. Connect again to continue.")
+        elif isinstance(exc, ChangedHostKey) and exc.public_key:
+            if self.confirm_changed_key(host, exc):
+                self.transfer_status.setText("Host key replaced. Connect again to continue.")
         else:
             QMessageBox.warning(self, "File transfer", str(exc))
 
@@ -1271,6 +1348,7 @@ def main(argv=None):
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("PiNT Terminal")
     app.setOrganizationName("PiNT")
+    app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "pint-terminal.png")))
     apply_theme(app)
     demo_dir = None
     if args.demo:

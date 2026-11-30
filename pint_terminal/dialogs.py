@@ -34,6 +34,30 @@ def _key_row(owner, path):
     return row
 
 
+def _password_row(owner, password):
+    owner.password = QLineEdit(password)
+    owner.password.setEchoMode(QLineEdit.Password)
+    owner.password.setPlaceholderText("Saved in the encrypted workspace")
+    row = QWidget()
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addWidget(owner.password, 1)
+    owner.password_toggle = QPushButton("Show")
+    owner.password_toggle.setCheckable(True)
+    owner.password_toggle.setAutoDefault(False)
+    owner.password_toggle.setAccessibleName("Show password")
+
+    def toggle_password(visible):
+        owner.password.setEchoMode(QLineEdit.Normal if visible else QLineEdit.Password)
+        owner.password_toggle.setText("Hide" if visible else "Show")
+        owner.password_toggle.setAccessibleName("Hide password" if visible else "Show password")
+
+    owner.password_toggle.toggled.connect(toggle_password)
+    owner.finished.connect(lambda *_: owner.password_toggle.setChecked(False))
+    layout.addWidget(owner.password_toggle)
+    return row
+
+
 class HostDialog(QDialog):
     def __init__(self, parent=None, host=None, groups=None, selected_group=None):
         super().__init__(parent)
@@ -87,9 +111,7 @@ class HostDialog(QDialog):
         inherit = host.inherit_credentials if host else bool(self.available_groups)
         self.credential_source.setCurrentIndex(0 if inherit else 1)
         self.username = QLineEdit(host.username if host else "")
-        self.password = QLineEdit(host.password if host else "")
-        self.password.setEchoMode(QLineEdit.Password)
-        self.password.setPlaceholderText("Saved in the encrypted workspace")
+        password_row = _password_row(self, host.password if host else "")
         key_row = _key_row(self, host.key_path if host else "")
         self.tags = QLineEdit(host.tags if host else "")
         self.tags.setPlaceholderText("Optional, for example: switch, core")
@@ -102,12 +124,12 @@ class HostDialog(QDialog):
         self.credential_note = _label("", "muted")
         form.addRow(self.credential_note)
         for title, field in [
-            ("Username", self.username), ("Password", self.password),
+            ("Username", self.username), ("Password", password_row),
             ("SSH key file", key_row), ("Tags", self.tags),
         ]:
             form.addRow(title, field)
         self.credential_form = form
-        self.custom_credential_rows = (self.username, self.password, key_row)
+        self.custom_credential_rows = (self.username, password_row, key_row)
         fields.addLayout(form)
         self.reconnect = QCheckBox("Reconnect after an interrupted connection")
         self.reconnect.setChecked(host.auto_reconnect if host else True)
@@ -129,7 +151,8 @@ class HostDialog(QDialog):
 
     def update_credentials(self, *_):
         inherited = self.credential_source.currentIndex() == 0
-        for field in (self.username, self.password, self.key, self.key_browse):
+        self.password_toggle.setChecked(False)
+        for field in (self.username, self.password, self.password_toggle, self.key, self.key_browse):
             field.setEnabled(not inherited)
         for field in self.custom_credential_rows:
             self.credential_form.setRowVisible(field, not inherited)
@@ -140,7 +163,8 @@ class HostDialog(QDialog):
             self.credential_note.setText(
                 f"Using the full credential set from {group_name}.\n"
                 f"Username: {username}. New sessions and file operations use these defaults. "
-                "Existing sessions keep their credentials.")
+                "Existing sessions keep their credentials.\n"
+                "To view the saved group password, open Edit group.")
         else:
             self.credential_note.setText(
                 "These credentials apply only to this device. Blank fields stay blank; "
@@ -191,13 +215,11 @@ class GroupDialog(QDialog):
         self.name = QLineEdit(group.name if group else "")
         self.name.setPlaceholderText("For example: Home lab")
         self.username = QLineEdit(group.username if group else "")
-        self.password = QLineEdit(group.password if group else "")
-        self.password.setEchoMode(QLineEdit.Password)
-        self.password.setPlaceholderText("Saved in the encrypted workspace")
+        password_row = _password_row(self, group.password if group else "")
         key_row = _key_row(self, group.key_path if group else "")
         for title, field in [
             ("Group name", self.name), ("Username", self.username),
-            ("Password", self.password), ("SSH key file", key_row),
+            ("Password", password_row), ("SSH key file", key_row),
         ]:
             form.addRow(title, field)
         for field in (self.name, self.username, self.password, self.key):
