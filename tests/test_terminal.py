@@ -139,6 +139,145 @@ class TerminalTests(unittest.TestCase):
         self.widget.copy_selection()
         self.assertEqual(self.app.clipboard().text(), "pha\nbeta\ngam")
 
+    def finish_find(self):
+        for _ in range(1000):
+            if not self.widget._find_timer.isActive():
+                return
+            self.app.processEvents()
+        self.fail("Terminal search did not finish")
+
+    def test_select_all_includes_disk_history_and_live_output(self):
+        self.widget.screen.resize(lines=2, columns=20)
+        for number in range(600):
+            self.widget.feed(f"row {number}\r\n")
+        self.widget.feed("last 界")
+        self.store.read_sizes.clear()
+        self.widget.select_all()
+        self.assertEqual(self.store.read_sizes, [])
+        expected = "\n".join([f"row {number}" for number in range(600)] + ["last 界"])
+        self.assertEqual(self.widget.selected_text(), expected)
+        self.assertLessEqual(max(self.store.read_sizes), 256)
+        self.widget.copy_selection()
+        self.assertEqual(self.app.clipboard().text(), expected)
+
+    def test_select_all_and_find_shortcuts_do_not_send_remote_input(self):
+        emitted, requests = [], []
+        self.widget.set_connected(True)
+        self.widget.input_ready.connect(emitted.append)
+        self.widget.find_requested.connect(lambda: requests.append(True))
+        self.widget.feed("select this")
+        for platform in ("darwin", "win32"):
+            with patch("pint_terminal.terminal.sys.platform", platform):
+                for key in (Qt.Key.Key_A, Qt.Key.Key_F):
+                    self.widget.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.ControlModifier))
+        self.assertEqual(emitted, [])
+        self.assertEqual(requests, [True, True])
+        self.assertEqual(self.widget.selected_text(), "select this")
+        with patch("pint_terminal.terminal.sys.platform", "darwin"):
+            for key in (Qt.Key.Key_A, Qt.Key.Key_F):
+                self.widget.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.MetaModifier))
+        self.assertEqual(emitted, ["\x01", "\x06"])
+
+    def test_find_searches_older_history_in_bounded_batches_and_wraps(self):
+        self.widget.screen.resize(lines=2, columns=30)
+        for number in range(650):
+            self.widget.feed(f"row {number} {'needle' if number == 4 else 'other'}\r\n")
+        self.widget.feed("live NEEDLE")
+        self.store.read_sizes.clear()
+        statuses = []
+        self.widget.find_status.connect(statuses.append)
+        self.widget.find_text("needle")
+        self.finish_find()
+        self.assertEqual(self.widget._selection_start, (4, 6))
+        self.assertEqual(self.widget.selected_text(), "needle")
+        self.widget.find_text("needle")
+        self.finish_find()
+        self.assertEqual(self.widget._selection_start, (650, 5))
+        self.assertEqual(self.widget.selected_text(), "NEEDLE")
+        self.widget.find_text("needle")
+        self.finish_find()
+        self.assertEqual(self.widget._selection_start, (4, 6))
+        self.assertEqual(statuses[-1], "Match (wrapped)")
+        self.widget.find_text("needle", backwards=True)
+        self.finish_find()
+        self.assertEqual(self.widget._selection_start, (650, 5))
+        self.assertEqual(statuses[-1], "Match (wrapped)")
+        self.assertLessEqual(max(self.store.read_sizes), 256)
+
+    def test_find_maps_unicode_matches_to_terminal_columns(self):
+        self.widget.feed("界 café 界")
+        self.widget.find_text("CAFÉ")
+        self.finish_find()
+        self.assertEqual(self.widget._selection(), ((0, 3), (0, 7)))
+        self.assertEqual(self.widget.selected_text(), "café")
+        self.widget.find_text("界")
+        self.finish_find()
+        self.assertEqual(self.widget._selection(), ((0, 0), (0, 2)))
+        self.widget.find_text("界")
+        self.finish_find()
+        self.assertEqual(self.widget._selection(), ((0, 8), (0, 10)))
+        self.assertEqual(self.widget.selected_text(), "界")
+
+    def test_find_previous_and_next_with_multiple_matches_on_one_row(self):
+        self.widget.feed("one one ONE")
+        self.widget.find_text("one", backwards=True)
+        self.finish_find()
+        self.assertEqual(self.widget._selection_start, (0, 8))
+        self.widget.find_text("one", backwards=True)
+        self.finish_find()
+        self.assertEqual(self.widget._selection_start, (0, 4))
+        self.widget.find_text("one")
+        self.finish_find()
+        self.assertEqual(self.widget._selection_start, (0, 8))
+        self.widget.find_text("one")
+        self.finish_find()
+        self.assertEqual(self.widget._selection_start, (0, 0))
+
+    def test_find_treats_regex_syntax_literally_and_reports_no_matches(self):
+        statuses = []
+        self.widget.find_status.connect(statuses.append)
+        self.widget.feed("[x].* literal")
+        self.widget.find_text("[x].*")
+        self.finish_find()
+        self.assertEqual(self.widget.selected_text(), "[x].*")
+        self.widget.find_text("absent")
+        self.finish_find()
+        self.assertEqual(statuses[-1], "No matches")
+        self.assertIsNone(self.widget._find_match)
+        self.widget.find_text("")
+        self.assertEqual(statuses[-1], "")
+        self.assertFalse(self.widget._find_timer.isActive())
+
+    def test_alternate_screen_find_and_select_all_exclude_normal_history(self):
+        self.widget.screen.resize(lines=2, columns=30)
+        self.widget.feed("normal history\r\nnormal live\r\n")
+        self.widget.find_text("normal")
+        self.widget.feed("\x1b[?1049halternate")
+        self.assertFalse(self.widget._find_timer.isActive())
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), "alternate")
+        self.widget.find_text("normal")
+        self.finish_find()
+        self.assertIsNone(self.widget._find_match)
+        self.widget.find_text("alternate")
+        self.finish_find()
+        self.assertEqual(self.widget.selected_text(), "alternate")
+        self.widget.feed("\x1b[?1049l")
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), "normal history\nnormal live")
+
+    def test_cancelled_find_does_not_replace_selection(self):
+        self.widget.feed("first second")
+        self.widget._selection_start, self.widget._selection_end = (0, 0), (0, 5)
+        self.widget.find_text("second")
+        self.widget.cancel_find()
+        self.app.processEvents()
+        self.assertEqual(self.widget.selected_text(), "first")
+        self.widget.find_text("second")
+        self.widget.find_text("first")
+        self.finish_find()
+        self.assertEqual(self.widget.selected_text(), "first")
+
     def test_input_and_bracketed_paste_only_when_connected(self):
         emitted = []
         self.widget.input_ready.connect(emitted.append)

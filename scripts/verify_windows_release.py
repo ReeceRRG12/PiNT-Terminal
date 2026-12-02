@@ -59,9 +59,202 @@ def source_manifest():
              "requirements-verified-windows.txt", ".github/workflows/release-windows.yml")]
     paths += [Path(__file__).resolve()]
     paths += list((ROOT / "pint_terminal").glob("*.py"))
+    paths += list((ROOT / "tests").glob("test_*.py"))
     paths += list((ROOT / "pint_terminal/assets").glob("*"))
     paths += [path for path in (ROOT / "third_party").rglob("*") if path.is_file()]
     return {path.relative_to(ROOT).as_posix(): digest(path) for path in sorted(paths) if path.is_file()}
+
+
+def native_v040(window, app, folder):
+    """Exercise the released controls with native Qt events and synthetic data."""
+    from PySide6.QtCore import QMimeData, QTimer, Qt
+    from PySide6.QtGui import QKeySequence
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMessageBox
+    from pint_terminal.app import SessionPane, selected_data
+
+    def wait_until(condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            assert time.monotonic() < deadline, "Native control did not finish"
+            QTest.qWait(10)
+        QTest.qWait(80)
+
+    def shortcut(widget, key):
+        combination = QKeySequence(key)[0]
+        if sys.platform == "win32":
+            assert combination.keyboardModifiers() == Qt.ControlModifier
+        QTest.keyClick(widget, combination.key(), combination.keyboardModifiers())
+
+    def capture(name):
+        QTest.qWait(100)
+        assert window.grab().save(str(EVIDENCE / name))
+
+    window.resize(1100, 720)
+    pane = SessionPane(window, window.workspace.hosts[0], demo=True)
+    window.sessions.append(pane)
+    window.session_tabs.addTab(pane, "Synthetic terminal")
+    window.show_page(1)
+    window.activateWindow()
+    pane.terminal.setFocus()
+    QTest.qWait(100)
+    inputs = []
+    pane.terminal.input_ready.connect(inputs.append)
+    pane.terminal.set_connected(True)
+    shortcut(pane.terminal, QKeySequence.Find)
+    assert pane.find_bar.isVisible() and pane.find_input.hasFocus()
+    QTest.keyClicks(pane.find_input, "Gi1/0")
+    wait_until(lambda: not pane.terminal._find_timer.isActive())
+    first = pane.terminal._selection_start
+    assert pane.terminal.selected_text() == "Gi1/0"
+    QTest.keyClick(pane.find_input, Qt.Key_Return)
+    wait_until(lambda: not pane.terminal._find_timer.isActive())
+    assert pane.terminal._selection_start > first
+    QTest.keyClick(pane.find_input, Qt.Key_Return, Qt.ShiftModifier)
+    wait_until(lambda: not pane.terminal._find_timer.isActive())
+    assert pane.terminal._selection_start == first
+    capture("terminal-find.png")
+    QTest.keyClick(pane.find_input, Qt.Key_Escape)
+    assert pane.find_bar.isHidden()
+    shortcut(pane.terminal, QKeySequence.SelectAll)
+    assert "Local demonstration" in pane.terminal.selected_text()
+    assert "Gi1/0/4" in pane.terminal.selected_text()
+    assert not inputs, inputs
+    pane.terminal.set_connected(False)
+
+    session = window.store.start_session(window.workspace.hosts[0])
+    chunks = [f"row {index:03d}\r\n" for index in range(205)]
+    chunks[202] = "caf\u00e9 target device\r\n"
+    with window.store.transaction():
+        for chunk in chunks:
+            window.store.append_output(session, chunk)
+        window.store.finish_session(session, "Synthetic acceptance")
+    window.show_page(2)
+    for row in range(window.records.rowCount()):
+        if window.records.item(row, 0).data(Qt.UserRole) == session:
+            window.records.selectRow(row)
+            break
+    assert selected_data(window.records) == session
+    assert "row 000" in window.record_view.toPlainText()
+    assert "target device" not in window.record_view.toPlainText()
+    window.record_view.setFocus()
+    shortcut(window.record_view, QKeySequence.Find)
+    assert window.record_find_bar.isVisible()
+    window.record_find.setText("target device")
+    QTest.keyClick(window.record_find, Qt.Key_Return)
+    wait_until(lambda: window.record_view._task is None)
+    assert window.record_offset == 200
+    assert window.record_view.textCursor().selectedText() == "target device"
+    capture("recording-find.png")
+    QTest.keyClick(window.record_find, Qt.Key_Escape)
+    assert window.record_find_bar.isHidden()
+
+    clipboard = app.clipboard()
+    previous_clipboard = QMimeData()
+    previous = clipboard.mimeData()
+    if previous is not None:
+        for mime_type in previous.formats():
+            previous_clipboard.setData(mime_type, previous.data(mime_type))
+    try:
+        shortcut(window.record_view, QKeySequence.SelectAll)
+        assert window.record_view.all_selected
+        shortcut(window.record_view, QKeySequence.Copy)
+        wait_until(lambda: window.record_view._task is None)
+        assert clipboard.text() == "".join(chunks).replace("\r\n", "\n")
+        assert "row 000" not in window.record_view.toPlainText()
+    finally:
+        if previous_clipboard.formats():
+            clipboard.setMimeData(previous_clipboard)
+        else:
+            clipboard.clear()
+
+    window.show_page(3)
+    folder = Path(folder).resolve()
+    older, newer = folder / "older.cfg", folder / "newer.cfg"
+    older.write_text("synthetic old configuration", encoding="utf-8")
+    newer.write_text("synthetic new configuration", encoding="utf-8")
+    os.utime(older, (1700000000, 1700000000))
+    os.utime(newer, (1796200000, 1796200000))
+    window.local_path.setText(str(folder))
+    window.list_local()
+    window.local_files.sortByColumn(2, Qt.AscendingOrder)
+    assert window.local_files.item(0, 0).text() == ".."
+    local_names = [window.local_files.item(row, 0).text() for row in range(window.local_files.rowCount())]
+    assert local_names.index(older.name) < local_names.index(newer.name)
+    window.local_files.sortByColumn(2, Qt.DescendingOrder)
+    assert window.local_files.item(0, 0).text() == ".."
+    local_names = [window.local_files.item(row, 0).text() for row in range(window.local_files.rowCount())]
+    assert local_names.index(newer.name) < local_names.index(older.name)
+    entries = [dict(name="newer.cfg", is_dir=False, size=42, modified=1796200000),
+               dict(name="older.cfg", is_dir=False, size=100, modified=1700000000),
+               dict(name="Legacy folder", is_dir=True, size=0, modified=None)]
+    window.populate_file_table(window.remote_files, entries)
+    window.remote_files.sortByColumn(2, Qt.AscendingOrder)
+    assert [window.remote_files.item(row, 0).text() for row in range(3)] == ["older.cfg", "newer.cfg", "Legacy folder"]
+    window.remote_files.setCurrentCell(0, 0)
+    window.remote_files.sortByColumn(2, Qt.DescendingOrder)
+    assert [window.remote_files.item(row, 0).text() for row in range(3)] == ["newer.cfg", "older.cfg", "Legacy folder"]
+    assert selected_data(window.remote_files)["name"] == "older.cfg"
+    capture("file-dates.png")
+
+    for row in range(window.local_files.rowCount()):
+        if window.local_files.item(row, 0).text() == newer.name:
+            window.local_files.setCurrentCell(row, 0)
+            break
+    assert selected_data(window.local_files) == str(newer)
+    original_run = window.run_transfer
+    state = {"existing": None, "uploads": []}
+
+    class SyntheticTransfer:
+        def remote_entry(self, remote):
+            assert remote == "./newer.cfg", remote
+            return state["existing"]
+
+        def upload(self, local, remote, _progress, *, overwrite):
+            assert local == str(newer) and remote == "./newer.cfg"
+            state["uploads"].append(overwrite)
+
+    client = SyntheticTransfer()
+    window.run_transfer = lambda operation, completed, _description: completed(operation(client, lambda *_: None))
+    try:
+        for existing, answer, expected_uploads, expected_prompts in (
+                (None, QMessageBox.No, [False], 0),
+                ({"name": newer.name, "is_dir": False}, QMessageBox.No, [], 1),
+                ({"name": newer.name, "is_dir": False}, QMessageBox.Yes, [True], 1),
+                ({"name": newer.name, "is_dir": True}, QMessageBox.Yes, [], 0)):
+            state.update(existing=existing, uploads=[])
+            errors, prompts = [], []
+            timer = QTimer(window)
+            timer.setInterval(50)
+
+            def answer_prompt():
+                prompt = app.activeModalWidget()
+                if prompt is None:
+                    return
+                timer.stop()
+                try:
+                    assert isinstance(prompt, QMessageBox), type(prompt)
+                    assert prompt.defaultButton() == prompt.button(QMessageBox.No), "Replacement default must be No"
+                    assert sys.platform != "win32" or prompt.windowTitle() == "Replace remote file?", prompt.windowTitle()
+                    assert "newer.cfg" in prompt.text(), prompt.text()
+                    assert prompt.grab().save(str(EVIDENCE / "upload-replacement.png"))
+                    prompts.append(True)
+                    prompt.button(answer).click()
+                except Exception as exc:
+                    errors.append(exc)
+                    prompt.reject()
+
+            timer.timeout.connect(answer_prompt)
+            timer.start()
+            window.upload_file()
+            timer.stop()
+            timer.deleteLater()
+            assert not errors, errors
+            assert len(prompts) == expected_prompts, prompts
+            assert state["uploads"] == expected_uploads, state["uploads"]
+    finally:
+        window.run_transfer = original_run
+    print("Native v0.4 terminal/recording shortcuts, full recording copy, date sorting and upload approval passed", flush=True)
 
 
 def native_ui():
@@ -127,6 +320,7 @@ def native_ui():
         assert not window.confirm_changed_key(host, change)
         assert not errors, errors
         assert captured and window.known_hosts_path.read_bytes() == previous
+        native_v040(window, app, folder)
         window.close()
         app.processEvents()
     print("Native Windows password controls and changed-key prompt passed at 125% scaling", flush=True)
@@ -189,7 +383,7 @@ def isolated_launch(exe):
         env = dict(os.environ)
         env.pop("QT_QPA_PLATFORM", None)
         env.pop("PYTHONPATH", None)
-        for page in (0, 2):
+        for page in (0, 1, 2, 3):
             assert list(isolated.iterdir()) == [standalone]
             capture = EVIDENCE / f"onefile-page{page}.png"
             subprocess.run([str(standalone), "--demo", "--page", str(page), "--screenshot", str(capture)],
@@ -235,7 +429,8 @@ def main():
     receipt = {"passed": True, "version": VERSION, "commit": commit, "os": platform.platform(),
                "machine": platform.machine(), "python": sys.version, "runtime": runtime,
                "bytes": exe.stat().st_size, "sha256": checksum, "source_sha256": before,
-               "native_isolated_exe_pages": [0, 2], "native_scaled_forms": True, **checks}
+               "native_isolated_exe_pages": [0, 1, 2, 3], "native_scaled_forms": True,
+               "native_v040_controls": True, **checks}
     (EVIDENCE / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
     print(json.dumps({key: receipt[key] for key in ("passed", "version", "commit", "bytes", "sha256")}), flush=True)
 

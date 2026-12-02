@@ -1,13 +1,13 @@
 # PiNT Terminal
 
-A Python desktop terminal for macOS and Windows, using the PiNT Desktop navy and teal design language. The vault is organised as groups containing devices, with shared group credentials and optional custom credentials per device. Version 0.3.0 adds approval for changed SSH host keys, Show/Hide controls for saved passwords and a new app icon.
+A Python desktop terminal for macOS and Windows, using the PiNT Desktop navy and teal design language. The vault is organised as groups containing devices, with shared group credentials and optional custom credentials per device. Version 0.4.0 adds Select all and Find in terminal sessions and recordings, checked upload replacement prompts and file browsing sorted by modification date.
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.3.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.3.0).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.4.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.4.0).
 
-- **macOS Apple Silicon:** open `PiNT-Terminal-0.3.0-macOS-arm64.dmg`, drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows:** download and run `PiNT-Terminal-0.3.0-Windows-x64.exe`. This is a self-contained executable; Python and a separate runtime folder are not required. Release builds use a Windows x64 runner with the verified Python and dependency versions.
+- **macOS Apple Silicon:** open `PiNT-Terminal-0.4.0-macOS-arm64.dmg`, drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows:** download and run `PiNT-Terminal-0.4.0-Windows-x64.exe`. This is a self-contained executable; Python and a separate runtime folder are not required. Release builds use a Windows x64 runner with the verified Python and dependency versions.
 
 Windows is unsigned; macOS uses a local development signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
@@ -49,10 +49,11 @@ python -m pint_terminal --demo
 - Multiple terminal tabs with ANSI colour, cursor movement, alternate screens, keyboard input, selection, copy and paste.
 - Disk-backed terminal scrollback with no fixed historical row limit. Only the active screen and visible historical rows are kept by the renderer. Available disk space is the practical limit.
 - Encrypted output recordings which remain readable after disconnecting or restarting the application. Raw transcripts can be exported explicitly.
+- Select all and Find in terminal sessions and recordings, using Cmd+A/Cmd+F on macOS or Ctrl+A/Ctrl+F on Windows. Search covers terminal scrollback or the complete selected recording, with Previous/Next and wrapping navigation.
 - SSH keepalives, cancellable reconnect backoff and manual reconnect. Clean SSH logout stops automatic reconnect. Input is never queued for replay across connections.
 - SSH password, unencrypted private-key file and SSH-agent authentication. Unknown keys require fingerprint approval. Changed keys show the saved and new fingerprints and require explicit approval before replacement; revoked keys remain blocked.
 - Show/Hide password controls in group and custom-device settings. Passwords start masked and remain encrypted in the workspace.
-- Dual-pane local/remote browsing, single-file uploads and downloads, new remote folders, progress and cancellation. Downloads use a temporary file and replace the destination only after success.
+- Dual-pane local/remote browsing, single-file uploads and downloads, new remote folders, progress and cancellation. Click the Modified column to sort by date in either direction. Downloads use a temporary file and replace the destination only after success.
 - A manually started, read-only TFTP host serving a selected folder. Defaults to localhost on UDP 1069. Files outside the root and symbolic links are rejected.
 - Portable encrypted workspace export/import, including profiles, trusted host keys, window settings and recordings.
 
@@ -65,6 +66,10 @@ python -m pint_terminal --demo
 5. Use **Export workspace** to create a `.pintbundle`. Import it on another device using the same passphrase.
 
 Use **Lock & close** to disconnect, save and close the application. Reopening requires the workspace passphrase. Window size and the selected section are restored. Saved profiles move between devices; live network connections and remote shell processes do not migrate.
+
+Use **Find** to search literal text without matching case. Enter finds the next match, Shift+Enter the previous match and Esc closes the search bar. Terminal search matches within rendered rows, including disk-backed history; alternate-screen applications search their current screen. Physical Ctrl+A and Ctrl+F on macOS remain available to the remote shell. **Select all** includes the full terminal buffer or the entire selected recording. Recording copy produces readable text across every page; **Export raw transcript** preserves the original control sequences. Search and recording copy run incrementally and can be cancelled; copying an entire transcript still requires enough memory for the clipboard text.
+
+Uploads check the current destination before starting. A confirmed file conflict asks **Replace remote file?**, defaulting to **No**; new files do not show an overwrite warning. Failed checks prevent the upload. Directories, SFTP symbolic links and FTP links identified by the server are refused. SFTP uses exclusive creation for new files. FTP has no portable atomic create operation for a specified name, so another client creating a file after the final check can still cause a conflict. Older FTP servers may not identify links or supply modification dates; missing dates display **Unknown** and sort last.
 
 Group credentials apply as a complete set, including blank fields. Custom credentials also form a complete set: a blank custom password or key never falls back to the group. Changing a group updates the defaults used by new sessions and file operations. Existing terminal tabs keep their connection details through reconnects; open a new tab to use updated credentials. Move a device by changing its group in **Edit device**. Groups can be renamed, and empty groups can be deleted.
 
@@ -95,7 +100,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 
 - Release validation covers macOS Apple Silicon and Windows x64, using synthetic workspaces and loopback services. The Windows release workflow pins the runtime to match the bundled notices and checks the standalone executable before upload. Native Windows ARM64, Intel macOS, conventional Windows x64 hardware and real network-device compatibility remain unverified. See `docs/PLATFORM_ACCEPTANCE.md` and the release notes for version-specific evidence.
 - The terminal is based on pyte with additional alternate-screen and history handling. It is not a full xterm implementation. Mouse reporting, complex IME behaviour, terminal graphics and full Unicode/reflow compatibility are not claimed.
-- The recording reader is a paged CLI transcript, not a full-screen or timed replay. Page boundaries may repeat the unfinished line as context. Backward navigation reconstructs prior control state and can be slower on very large recordings. Preview lines are bounded to 16,384 display columns and 64 code points per cell; omitted text is marked explicitly, while raw output remains intact. Searching across an entire archive, retention controls and recording deletion are not implemented.
+- The recording reader is a paged CLI transcript, not a full-screen or timed replay. Page boundaries may repeat the unfinished line as context. Backward navigation reconstructs prior control state and can be slower on very large recordings. Preview lines are bounded to 16,384 display columns and 64 code points per cell; omitted text is marked explicitly, while raw output remains intact. Find and Copy use this readable representation. Search covers one selected recording; cross-recording search, retention controls and recording deletion remain pending.
 - Reconnect creates a fresh remote session. It cannot restore a lost shell process; use a remote multiplexer when that is required. Telnet cannot reliably distinguish logout from a dropped TCP connection, so automatic reconnect is a per-profile choice.
 - SSH MFA prompts, encrypted private-key passphrase prompts, a shared identity/keychain UI, jump hosts, forwarding, snippets, split panes and serial connections are pending.
 - File transfers currently handle one file at a time. Remote rename/delete UI, recursive transfers, resumable transfers, FTPS and a transfer queue are pending. SFTP operations have a 120-second cap; FTP sockets have a 30-second timeout. Cancelled uploads may leave an incomplete remote file.
@@ -108,7 +113,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.3.0 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.4.0 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.

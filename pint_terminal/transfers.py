@@ -11,6 +11,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import asyncssh
+
 from .transport import UnknownHostKey, ChangedHostKey, connect_ssh
 
 
@@ -135,7 +137,9 @@ class TransferClient:
                         modified = datetime.strptime(facts["modify"].split(".")[0], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc).timestamp()
                     except ValueError:
                         pass
-                entries.append(dict(name=name, is_dir=kind == "dir", size=int(facts.get("size", 0)), modified=modified))
+                entries.append(dict(name=name, is_dir=kind == "dir",
+                                    is_link=kind.casefold().startswith(("os.unix=slink", "os.unix=symlink")) or "unix.slink" in facts,
+                                    size=int(facts.get("size", 0)), modified=modified))
         elif self._sftp:
             for entry in self._run(self._sftp.readdir(path)):
                 if entry.filename in (".", ".."):
@@ -171,14 +175,76 @@ class TransferClient:
                 else:
                     facts["type"] = "dir"
                     self._ftp.cwd(directory)
+                try:
+                    response = self._ftp.sendcmd(f"MDTM {name}")
+                    if response.startswith("213 "):
+                        facts["modify"] = response[4:].strip()
+                except ftplib.error_perm:
+                    # Older servers may not expose timestamps, particularly
+                    # for directories. Keep these explicitly unknown.
+                    pass
                 listing.append((name, facts))
         finally:
             self._ftp.cwd(previous)
         return listing
 
-    def upload(self, local, remote, progress=None):
+    def remote_entry(self, remote):
+        """Inspect the current destination without treating access errors as absence."""
+        if self._sftp:
+            try:
+                attrs = self._run(self._sftp.lstat(remote))
+            except asyncssh.SFTPNoSuchFile:
+                return None
+            return dict(name=posixpath.basename(remote),
+                        is_dir=stat.S_ISDIR(attrs.permissions or 0),
+                        is_link=stat.S_ISLNK(attrs.permissions or 0),
+                        size=attrs.size or 0, modified=attrs.mtime)
+        if self._ftp:
+            parent, name = posixpath.split(remote)
+            # SIZE and CWD failures can mean either missing or forbidden. A
+            # successful parent listing avoids conflating those FTP responses.
+            entries = self.listdir(parent or ".")
+            exact = next((entry for entry in entries if entry["name"] == name), None)
+            if exact is not None:
+                return exact
+            # A server may resolve case differently from its displayed names.
+            # Successful probes establish existence without assuming its rules.
+            aliases = [entry for entry in entries if entry["name"].casefold() == name.casefold()]
+            self._ftp.voidcmd("TYPE I")
+            try:
+                size = self._ftp.size(remote)
+            except ftplib.error_perm as exc:
+                if str(exc)[:3] not in ("500", "501", "502", "504", "550"):
+                    raise
+            else:
+                if size is not None:
+                    return dict(name=name, is_dir=False, is_link=any(entry.get("is_link") for entry in aliases),
+                                size=size, modified=None)
+            previous = self._ftp.pwd()
+            try:
+                self._ftp.cwd(remote)
+            except ftplib.error_perm as exc:
+                if str(exc)[:3] != "550":
+                    raise
+            else:
+                self._ftp.cwd(previous)
+                return dict(name=name, is_dir=True, size=0, modified=None)
+            if aliases:
+                raise FileExistsError("A remote entry differs only by letter case. Use its exact name or choose a different file name.")
+            return None
+        raise RuntimeError("Transfer client is not connected")
+
+    def upload(self, local, remote, progress=None, *, overwrite=False):
         local = Path(local)
         total, done = local.stat().st_size, 0
+        existing = self.remote_entry(remote)
+        if existing:
+            if existing["is_dir"]:
+                raise IsADirectoryError("A remote folder already has this name. Choose a different file name.")
+            if existing.get("is_link"):
+                raise FileExistsError("The remote destination is a symbolic link. Upload to a regular file instead.")
+            if not overwrite:
+                raise FileExistsError("The remote file now exists. Select Upload again to review replacement.")
         if self._ftp:
             def report(block):
                 nonlocal done
@@ -188,8 +254,21 @@ class TransferClient:
             with local.open("rb") as file:
                 self._ftp.storbinary(f"STOR {remote}", file, blocksize=65536, callback=report)
         else:
-            self._run(self._sftp.put(str(local), remote,
-                      progress_handler=(lambda _a, _b, done, total: progress(done, total)) if progress else None))
+            self._run(self._upload_sftp(local, remote, total, progress, overwrite=overwrite))
+
+    async def _upload_sftp(self, local, remote, total, progress, *, overwrite):
+        # Exclusive create guarantees that a new destination cannot silently
+        # replace a file created after the preceding existence check.
+        with local.open("rb") as source:
+            async with self._sftp.open(remote, "wb" if overwrite else "xb") as destination:
+                done = 0
+                if progress:
+                    progress(0, total)
+                while block := source.read(262144):
+                    await destination.write(block)
+                    done += len(block)
+                    if progress:
+                        progress(done, total)
 
     def download(self, remote, local, progress=None):
         # A failed transfer must not destroy a previous complete local file.

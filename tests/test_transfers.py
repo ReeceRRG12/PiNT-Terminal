@@ -1,5 +1,6 @@
 import asyncio
 import builtins
+import ftplib
 import os
 import threading
 
@@ -33,9 +34,17 @@ def exercise_transfer(host, known, tmp_path):
     progress = []
     with TransferClient(host, known) as client:
         client.mkdir("folder")
+        assert client.remote_entry("folder/remote.bin") is None
         client.upload(source, "folder/remote.bin", lambda done, total: progress.append((done, total)))
         assert any(row["name"] == "folder" and row["is_dir"] for row in client.listdir("."))
         assert client.listdir("folder")[0]["size"] == source.stat().st_size
+        assert client.listdir("folder")[0]["modified"] is not None
+        assert client.remote_entry("folder/remote.bin")["size"] == source.stat().st_size
+        with pytest.raises(FileExistsError):
+            client.upload(source, "folder/remote.bin")
+        with pytest.raises(IsADirectoryError):
+            client.upload(source, "folder", overwrite=True)
+        client.upload(source, "folder/remote.bin", overwrite=True)
         result = tmp_path / "download.bin"
         client.download("folder/remote.bin", result)
         assert result.read_bytes() == source.read_bytes()
@@ -92,6 +101,73 @@ async def test_sftp_round_trip_and_unknown_key(tmp_path):
         await asyncio.to_thread(unknown)
         trust_host_key(host, known, key.export_public_key().decode())
         await asyncio.to_thread(exercise_transfer, host, known, tmp_path)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+def test_destination_permission_errors_are_not_treated_as_missing(tmp_path):
+    class FTP:
+        def mlsd(self, _path):
+            raise ftplib.error_perm("550 Permission denied")
+    client = TransferClient(Host(name="FTP", address="127.0.0.1", protocol="ftp"), tmp_path / "known")
+    client._ftp = FTP()
+    with pytest.raises(ftplib.error_perm, match="Permission denied"):
+        client.remote_entry("restricted/file.bin")
+
+
+@pytest.mark.parametrize("kind", ["file", "dir", "uncertain", "link"])
+def test_ftp_checks_case_aliases_without_assuming_case_sensitive_names(tmp_path, kind):
+    class FTP:
+        def mlsd(self, _path):
+            return [("FILE.BIN", {"type": "OS.unix=slink" if kind == "link" else "file", "size": "3"})]
+        def voidcmd(self, _command):
+            return "200 OK"
+        def size(self, _path):
+            if kind in ("file", "link"):
+                return 3
+            raise ftplib.error_perm("550 Unavailable")
+        def pwd(self):
+            return "/"
+        def cwd(self, path):
+            if kind != "dir":
+                raise ftplib.error_perm("550 Unavailable")
+    client = TransferClient(Host(name="FTP", address="127.0.0.1", protocol="ftp"), tmp_path / "known")
+    client._ftp = FTP()
+    if kind == "uncertain":
+        with pytest.raises(FileExistsError, match="letter case"):
+            client.remote_entry("file.bin")
+    else:
+        entry = client.remote_entry("file.bin")
+        assert entry["is_dir"] == (kind == "dir")
+        assert bool(entry.get("is_link")) == (kind == "link")
+
+
+@pytest.mark.asyncio
+async def test_sftp_exclusive_upload_preserves_file_created_after_check(tmp_path, monkeypatch):
+    root = tmp_path / "sftp-race"
+    root.mkdir()
+    existing = root / "remote.bin"
+    existing.write_bytes(b"keep this file")
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"replacement")
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    class Server(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            return False
+    server = await asyncssh.create_server(Server, "127.0.0.1", 0, server_host_keys=[key],
+                    sftp_factory=lambda channel: asyncssh.SFTPServer(channel, chroot=str(root)))
+    host = Host(name="SFTP", address="127.0.0.1", protocol="sftp", port=server.get_port())
+    known = tmp_path / "known_hosts"
+    trust_host_key(host, known, key.export_public_key().decode())
+    def upload():
+        with TransferClient(host, known) as client:
+            monkeypatch.setattr(client, "remote_entry", lambda _path: None)
+            with pytest.raises(asyncssh.SFTPError):
+                client.upload(source, "remote.bin")
+    try:
+        await asyncio.to_thread(upload)
+        assert existing.read_bytes() == b"keep this file"
     finally:
         server.close()
         await server.wait_closed()

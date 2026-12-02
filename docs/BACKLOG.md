@@ -4,6 +4,8 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.4.0 adds Select all and Find across terminal history and selected recordings, checked FTP/SFTP upload replacement, and chronological modification-date sorting in both file panes. Platform verification is recorded in `PLATFORM_ACCEPTANCE.md` and the release notes; wider hardware and real-device acceptance remain separate.
+
 Version 0.3.0 adds explicit replacement approval for changed SSH/SFTP host keys, Show/Hide saved passwords in group and custom-device settings, and a generated app icon wired into the runtime and Mac/Windows build specifications. Platform checks and release-specific evidence are recorded in `PLATFORM_ACCEPTANCE.md` and the release notes. Windows release builds use a separate workflow with the verified runtime and matching notices.
 
 Version 0.2.0 includes the group/device vault, shared group credentials and device overrides. Automated Mac/Windows suites, native GUI checks and synthetic workspace migration/portability pass. Conventional x64 hardware, real-device acceptance and signed distribution remain separate checks.
@@ -15,7 +17,7 @@ Version 0.2.0 includes the group/device vault, shared group credentials and devi
 
 ## Replacement features
 
-- Search and filter complete recordings; stream clean text exports; retention/delete controls; timed terminal replay.
+- Search across recordings and filter the archive; stream clean text exports; retention/delete controls; timed terminal replay. Search within a complete selected recording and copying its readable transcript are implemented in 0.4.0.
 - Reusable credential identities across groups and key management; encrypted key passphrases; keyboard-interactive authentication; explicit host-key management. Group defaults and per-device overrides are implemented in the current source.
 - SSH jump hosts and tunnels; local/remote/dynamic port forwarding.
 - Saved tab arrangements, split panes, snippets and serial connections.

@@ -1,5 +1,15 @@
 # Platform acceptance
 
+## 0.4.0 controls, transfers and release verification
+
+On 2 December 2026, the full macOS source suite passed **208 tests and 7 subtests in 34.87 seconds** using the existing Python 3.14.4 environment. Checks cover whole-buffer terminal selection, keyboard isolation and platform modifier mappings, Unicode search highlights, next/previous wrapping, recording search beyond the visible page, edited control sequences across page boundaries, full readable recording copy and cancellation of superseded operations. This final suite includes the shortcut-hint and position-label changes and the queued-completion guard which keeps the workspace open and blocks another operation until transfer callbacks have been delivered.
+
+Loopback FTP and SFTP checks cover new files, approved replacement, unapproved collisions, directories, SFTP exclusive-create races, permission failures, FTP case aliases, MLSD and legacy MDTM dates. GUI tests verify a default-No replacement prompt, no prompt for an absent target, cancellation during connection/preflight, changed destination/credentials and chronological sorting with row selection retained.
+
+Native Cocoa checks at the 1100×720 minimum window size passed for terminal Find, recording search into the third page and local/remote date columns. Synthetic captures were visually reviewed after Qt layout completion. No production server, real vault, dependency upgrade or installed app replacement was used. Workspace and recording formats are unchanged.
+
+The Mac DMG passed read-only mounting, Applications-link inspection, deep/strict signature verification and native launch of a copied app. All 127 build inputs remained unchanged. The Windows release verifier uses pinned CPython 3.14.8 and dependencies, adds native checks for the 0.4.0 controls and retains executable/runtime/icon checks. Completed Windows run and release-specific package evidence are recorded in the published release notes. Hosted-runner validation does not establish conventional desktop hardware acceptance. FTP has no portable atomic create operation for a specified name, and older FTP servers can omit link identities or modification dates. Full-recording clipboard text uses memory proportional to its readable size, while ordinary browsing and search retain bounded reads.
+
 ## 0.3.0 host-key, password and icon verification
 
 On 30 November 2026, the final macOS source suite passed **175 tests and 7 subtests in 29.88 seconds** on macOS 27.2.1 Apple Silicon with Python 3.14.4. Checks cover changed SSH/SFTP host keys, explicit approval and rejection, revocation preservation, stale approvals, save/activation failure, reconnect cancellation and saved-password visibility. Network tests use loopback services and synthetic workspaces.

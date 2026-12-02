@@ -27,10 +27,12 @@ from .models import Group, Host
 from .dialogs import GroupDialog, HostDialog
 from .vault import Workspace
 from .recordings import RecordStore
+from .recording_view import RecordingView
 from .transcript import TranscriptRenderer
 from .terminal import TerminalWidget
 from .transport import ChangedHostKey, SessionWorker, replace_host_key, trust_host_key
 from .transfers import TransferClient, UnknownHostKey
+from .transfer_ui import TransferFileItem, format_modified
 from .tftp import TFTPServer
 from .theme import apply_theme
 
@@ -213,6 +215,8 @@ class SessionPane(QWidget):
         controls.addWidget(self.state)
         controls.addStretch()
         controls.addWidget(label("●  Recording encrypted output", "eyebrow"))
+        controls.addWidget(button("Select all", self.select_all))
+        controls.addWidget(button("Find…", self.show_find))
         self.reconnect_button = button("Reconnect", self.reconnect)
         self.disconnect_button = button("Disconnect", self.disconnect)
         controls.addWidget(self.reconnect_button)
@@ -220,7 +224,40 @@ class SessionPane(QWidget):
         layout.addLayout(controls)
         self.terminal = TerminalWidget(main.store, self.session_id)
         self.terminal.failed.connect(self.recording_failed)
+        self.terminal.find_requested.connect(self.show_find)
+        self.find_bar = QWidget()
+        find_layout = QHBoxLayout(self.find_bar)
+        find_layout.setContentsMargins(12, 0, 12, 8)
+        self.find_input = QLineEdit()
+        self.find_input.setPlaceholderText("Find in terminal history")
+        self.find_input.setClearButtonEnabled(True)
+        self.find_input.textChanged.connect(self.find_next)
+        self.find_input.returnPressed.connect(self.find_next)
+        self.find_result = label("", "muted")
+        self.terminal.find_status.connect(self.find_result.setText)
+        find_layout.addWidget(self.find_input, 1)
+        find_layout.addWidget(self.find_result)
+        find_layout.addWidget(button("Previous", lambda: self.find_next(backwards=True)))
+        find_layout.addWidget(button("Next", self.find_next))
+        find_layout.addWidget(button("Close", self.hide_find))
+        self.find_bar.hide()
+        layout.addWidget(self.find_bar)
         layout.addWidget(self.terminal, 1)
+        find_action = QAction("Find in terminal", self)
+        find_action.setShortcut(QKeySequence.StandardKey.Find)
+        find_action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+        find_action.triggered.connect(self.show_find)
+        self.addAction(find_action)
+        close_find = QAction("Close find", self.find_bar)
+        close_find.setShortcut(QKeySequence(Qt.Key_Escape))
+        close_find.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+        close_find.triggered.connect(self.hide_find)
+        self.find_bar.addAction(close_find)
+        previous_find = QAction("Find previous", self.find_input)
+        previous_find.setShortcuts([QKeySequence("Shift+Return"), QKeySequence("Shift+Enter")])
+        previous_find.setShortcutContext(Qt.WidgetShortcut)
+        previous_find.triggered.connect(lambda: self.find_next(backwards=True))
+        self.find_input.addAction(previous_find)
         if demo:
             self.reconnect_button.setEnabled(False)
             self.disconnect_button.setEnabled(False)
@@ -237,6 +274,23 @@ class SessionPane(QWidget):
             self.main.store.finish_session(self.session_id, "Demo output")
         else:
             self.start()
+
+    def select_all(self):
+        self.terminal.select_all()
+        self.terminal.setFocus()
+
+    def show_find(self):
+        self.find_bar.show()
+        self.find_input.setFocus()
+        self.find_input.selectAll()
+
+    def hide_find(self):
+        self.terminal.cancel_find()
+        self.find_bar.hide()
+        self.terminal.setFocus()
+
+    def find_next(self, _checked=False, *, backwards=False):
+        self.terminal.find_text(self.find_input.text(), backwards)
 
     def start(self):
         if self.worker and self.worker.isRunning():
@@ -370,6 +424,7 @@ class SessionPane(QWidget):
 
     def stop_and_wait(self):
         self._closing = True
+        self.terminal.cancel_find()
         self.disconnect()
         stopped = not self.worker or self.worker.wait(4000)
         if stopped:
@@ -798,7 +853,9 @@ class MainWindow(QMainWindow):
         self.session_tabs.setTabsClosable(True)
         self.session_tabs.tabCloseRequested.connect(self.close_session)
         layout.addWidget(self.session_tabs, 1)
-        layout.addWidget(label("Select a host to open a terminal. Copy: Ctrl/Cmd+Shift+C  ·  Paste: Ctrl/Cmd+Shift+V", "muted"))
+        shortcuts = ("Select all: Cmd+A  ·  Find: Cmd+F  ·  Copy: Cmd+C  ·  Paste: Cmd+V" if sys.platform == "darwin" else
+                     "Select all: Ctrl+A  ·  Find: Ctrl+F  ·  Copy: Ctrl+Shift+C  ·  Paste: Ctrl+Shift+V")
+        layout.addWidget(label(shortcuts, "muted"))
 
     def connect_selected(self):
         host = self.selected_host()
@@ -914,10 +971,45 @@ class MainWindow(QMainWindow):
         self.records = table(["HOST", "PROTOCOL", "STARTED", "STATUS"])
         self.records.itemSelectionChanged.connect(self.read_record)
         layout.addWidget(self.records, 2)
-        self.record_view = QPlainTextEdit()
+        self.record_view = RecordingView()
         self.record_view.setReadOnly(True)
         self.record_view.setFont(QFont("Menlo" if sys.platform == "darwin" else "Consolas", 12))
         self.record_view.setPlaceholderText("Select a session to read its recorded output.")
+        self.record_view.find_requested.connect(self.show_record_find)
+        self.record_view.match_found.connect(self.show_record_match)
+        self.record_view.status.connect(self.statusBar().showMessage)
+        tools = QHBoxLayout()
+        tools.addWidget(button("Select all", self.record_view.selectAll))
+        tools.addWidget(button("Copy", self.record_view.copy))
+        tools.addWidget(button("Find…", self.show_record_find))
+        tools.addStretch()
+        layout.addLayout(tools)
+        self.record_find_bar = QWidget()
+        search = QHBoxLayout(self.record_find_bar)
+        search.setContentsMargins(0, 0, 0, 0)
+        self.record_find = QLineEdit()
+        self.record_find.setPlaceholderText("Find in the entire recording")
+        self.record_find.returnPressed.connect(lambda: self.find_record(False))
+        self.record_find.textChanged.connect(lambda: self.record_view.cancel_operation())
+        search.addWidget(self.record_find, 1)
+        search.addWidget(button("Previous", lambda: self.find_record(True)))
+        search.addWidget(button("Next", lambda: self.find_record(False)))
+        search.addWidget(button("Close", self.close_record_find))
+        layout.addWidget(self.record_find_bar)
+        self.record_find_bar.hide()
+        find_action = QAction("Find in recording", self.record_view)
+        find_action.setShortcut(QKeySequence.Find)
+        find_action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+        find_action.triggered.connect(self.show_record_find)
+        layout.parentWidget().addAction(find_action)
+        for shortcut, callback in (("Escape", self.close_record_find),
+                                   ("Shift+Return", lambda: self.find_record(True)),
+                                   ("Shift+Enter", lambda: self.find_record(True))):
+            action = QAction(self.record_find_bar)
+            action.setShortcut(QKeySequence(shortcut))
+            action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+            action.triggered.connect(callback)
+            self.record_find_bar.addAction(action)
         layout.addWidget(self.record_view, 3)
         row = QHBoxLayout()
         self.record_prev = button("Previous output", lambda: self.read_record_page(-1))
@@ -934,6 +1026,28 @@ class MainWindow(QMainWindow):
         self._record_session_id = None
         self._record_renderer = None
         self._record_next_offset = 0
+
+    def show_record_find(self):
+        self.record_find_bar.show()
+        self.record_find.setFocus()
+        self.record_find.selectAll()
+
+    def close_record_find(self):
+        self.record_view.cancel_operation()
+        self.record_find_bar.hide()
+        self.record_view.setFocus()
+
+    def find_record(self, backwards=False):
+        self.record_view.find_text(self.record_find.text(), backwards)
+
+    def show_record_match(self, offset, text, start, end):
+        self.record_offset = offset
+        self._record_renderer = None
+        self.record_view.show_match(offset, text, start, end)
+        count = self.store.output_count(selected_data(self.records))
+        self.record_position.setText(f"{offset + 1}–{min(count, offset + 100)} / {count} chunks")
+        self.record_prev.setEnabled(offset > 0)
+        self.record_next.setEnabled(offset + 100 < count)
 
     def refresh_records(self):
         if not hasattr(self, "records"):
@@ -957,7 +1071,9 @@ class MainWindow(QMainWindow):
 
     def read_record_page(self, direction):
         session_id = selected_data(self.records)
+        self.record_view.cancel_operation()
         if not session_id:
+            self.record_view.set_record(self.store, None, 0, 0)
             self.record_view.clear()
             self._record_session_id = None
             self._record_renderer = None
@@ -966,6 +1082,7 @@ class MainWindow(QMainWindow):
         try:
             count = self.store.output_count(session_id)
             self.record_offset = max(0, min(max(0, ((count - 1) // 100) * 100), self.record_offset + direction * 100))
+            self.record_view.set_record(self.store, session_id, self.record_offset, count)
             if (self._record_renderer is None or self._record_session_id != session_id
                     or self._record_next_offset > self.record_offset):
                 self._record_renderer = TranscriptRenderer()
@@ -986,7 +1103,7 @@ class MainWindow(QMainWindow):
             output.append(renderer.current_line)
             self._record_next_offset = self.record_offset + len(chunks)
             self.record_view.setPlainText("".join(output))
-            self.record_position.setText(f"Chunks {self.record_offset + 1 if count else 0}–{min(count, self.record_offset + 100)} of {count}")
+            self.record_position.setText(f"{self.record_offset + 1 if count else 0}–{min(count, self.record_offset + 100)} / {count} chunks")
             self.record_prev.setEnabled(self.record_offset > 0)
             self.record_next.setEnabled(self.record_offset + 100 < count)
         except Exception as exc:
@@ -1029,7 +1146,10 @@ class MainWindow(QMainWindow):
         local_bar.addWidget(self.local_path)
         local_bar.addWidget(button("Browse", self.choose_local))
         local.addLayout(local_bar)
-        self.local_files = table(["NAME", "SIZE"])
+        self.local_files = table(["NAME", "SIZE", "MODIFIED"])
+        self.local_files.setSortingEnabled(True)
+        self.local_files.sortByColumn(0, Qt.AscendingOrder)
+        self.local_files.horizontalHeader().setToolTip("Click a heading to sort. Modified dates use your local time.")
         self.local_files.itemDoubleClicked.connect(self.open_local_folder)
         local.addWidget(self.local_files)
         remote = QVBoxLayout()
@@ -1038,7 +1158,10 @@ class MainWindow(QMainWindow):
         remote_bar.addWidget(button("Parent folder", self.remote_parent))
         remote_bar.addWidget(button("New folder", self.remote_mkdir))
         remote.addLayout(remote_bar)
-        self.remote_files = table(["NAME", "SIZE"])
+        self.remote_files = table(["NAME", "SIZE", "MODIFIED"])
+        self.remote_files.setSortingEnabled(True)
+        self.remote_files.sortByColumn(0, Qt.AscendingOrder)
+        self.remote_files.horizontalHeader().setToolTip("Click a heading to sort. Modified dates use your local time.")
         self.remote_files.itemDoubleClicked.connect(self.open_remote_folder)
         remote.addWidget(self.remote_files)
         panes.addLayout(local, 1)
@@ -1073,14 +1196,44 @@ class MainWindow(QMainWindow):
     def list_local(self):
         try:
             folder = Path(self.local_path.text()).expanduser().resolve()
-            self.local_files.setRowCount(0)
-            put_row(self.local_files, ["..", "Folder"], str(folder.parent))
+            entries = [dict(name="..", is_dir=True, size=0, modified=None,
+                            data=str(folder.parent), parent=True)]
             for entry in sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold())):
                 if entry.name.startswith("."):
                     continue
-                put_row(self.local_files, [entry.name, "Folder" if entry.is_dir() else f"{entry.stat().st_size:,} B"], str(entry))
+                metadata = entry.stat()
+                entries.append(dict(name=entry.name, is_dir=entry.is_dir(),
+                                    size=metadata.st_size, modified=metadata.st_mtime, data=str(entry)))
+            self.populate_file_table(self.local_files, entries)
         except OSError as exc:
             self.transfer_status.setText(str(exc)) if hasattr(self, "transfer_status") else None
+
+    def populate_file_table(self, widget, entries):
+        selected = selected_data(widget)
+        selected_name = selected.get("name") if isinstance(selected, dict) else selected
+        widget.setSortingEnabled(False)
+        widget.setRowCount(0)
+        selected_item = None
+        for entry in entries:
+            row = widget.rowCount()
+            widget.insertRow(row)
+            parent = entry.get("parent", False)
+            modified = entry.get("modified")
+            formatted = "" if parent else format_modified(modified)
+            name = TransferFileItem(entry["name"], (not entry["is_dir"], entry["name"].casefold()), parent=parent)
+            data = entry.get("data", entry)
+            name.setData(Qt.UserRole, data)
+            size = TransferFileItem("Folder" if entry["is_dir"] else f"{entry.get('size', 0):,} B",
+                                    entry.get("size", 0), parent=parent)
+            date = TransferFileItem(formatted, modified or 0, parent=parent, unknown=formatted == "Unknown")
+            for column, item in enumerate((name, size, date)):
+                widget.setItem(row, column, item)
+            item_name = data.get("name") if isinstance(data, dict) else data
+            if item_name == selected_name:
+                selected_item = name
+        widget.setSortingEnabled(True)
+        if selected_item is not None:
+            widget.setCurrentItem(selected_item)
 
     def open_local_folder(self, _):
         path = selected_data(self.local_files)
@@ -1097,7 +1250,7 @@ class MainWindow(QMainWindow):
         if not host or self.demo:
             self.transfer_status.setText("Select a real saved host first.")
             return
-        if any(job.isRunning() for job in self.jobs):
+        if self.jobs:
             self.transfer_status.setText("A transfer operation is already running.")
             return
         try:
@@ -1108,7 +1261,11 @@ class MainWindow(QMainWindow):
         def execute(progress):
             client = TransferClient(host, self.known_hosts_path)
             self.active_transfer_client = client
+            if self.transfer_cancelled:
+                return None
             with client:
+                if self.transfer_cancelled:
+                    return None
                 return operation(client, progress)
         job = Job(execute, self)
         self.jobs.append(job)
@@ -1118,12 +1275,23 @@ class MainWindow(QMainWindow):
         self.transfer_progress.setRange(0, 0)
         self.transfer_progress.show()
         job.progress.connect(self.update_transfer_progress)
-        job.completed.connect(completed)
-        job.failed.connect(lambda exc: self.transfer_error(host, exc))
-        job.finished.connect(lambda: self.transfer_progress.hide())
-        job.finished.connect(self.transfer_finished)
-        job.finished.connect(lambda: self.jobs.remove(job))
-        job.finished.connect(job.deleteLater)
+        result, errors = [], []
+        job.completed.connect(result.append)
+        job.failed.connect(errors.append)
+        def finished():
+            # Clear the completed worker before a callback starts a follow-up
+            # operation, such as uploading after an existence check.
+            self.transfer_progress.hide()
+            self.transfer_finished()
+            self.jobs.remove(job)
+            job.deleteLater()
+            if self.transfer_cancelled:
+                self.transfer_status.setText("File operation cancelled.")
+            elif errors:
+                self.transfer_error(host, errors[0])
+            elif result:
+                completed(result[0])
+        job.finished.connect(finished)
         job.start()
 
     def cancel_transfer(self):
@@ -1161,10 +1329,10 @@ class MainWindow(QMainWindow):
         host = self.transfer_host()
         host_id = host.id if host else None
         def completed(entries):
+            if host_id != self.transfer_hosts.currentData():
+                return
             self.remote_path, self.remote_host_id = path, host_id
-            self.remote_files.setRowCount(0)
-            for entry in sorted(entries, key=lambda x: (not x["is_dir"], x["name"].casefold())):
-                put_row(self.remote_files, [entry["name"], "Folder" if entry["is_dir"] else f"{entry.get('size', 0):,} B"], entry)
+            self.populate_file_table(self.remote_files, entries)
             self.transfer_status.setText(f"{len(entries)} items • {path}")
         self.run_transfer(lambda client, _: client.listdir(path), completed, "Reading remote folder…")
 
@@ -1189,11 +1357,41 @@ class MainWindow(QMainWindow):
         if not local or not Path(local).is_file():
             self.transfer_status.setText("Select a local file to upload.")
             return
-        remote = posixpath.join(self.remote_location.text(), Path(local).name)
-        if QMessageBox.question(self, "Upload file", f"Upload {Path(local).name} to {remote}? An existing remote file with this name will be replaced.") != QMessageBox.Yes:
+        destination = self.remote_location.text().strip() or "."
+        remote = posixpath.join(destination, Path(local).name)
+        host_id = self.transfer_hosts.currentData()
+        host = self.transfer_host()
+        try:
+            host_snapshot = self.workspace.resolve_host(host).to_dict() if host else None
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot start file operation", str(exc))
             return
-        self.run_transfer(lambda client, progress: client.upload(local, remote, progress),
-                          lambda _: self.transfer_status.setText("Upload complete. Refresh to view remote changes."), "Uploading…")
+        def checked(existing):
+            def same_destination():
+                current_host = self.transfer_host()
+                try:
+                    current_snapshot = self.workspace.resolve_host(current_host).to_dict() if current_host else None
+                except ValueError:
+                    return False
+                return (host_id == self.transfer_hosts.currentData() and current_snapshot == host_snapshot
+                        and destination == (self.remote_location.text().strip() or "."))
+            if not same_destination():
+                self.transfer_status.setText("The destination changed. Select Upload again.")
+                return
+            if existing and (existing["is_dir"] or existing.get("is_link")):
+                self.transfer_status.setText("A remote folder or symbolic link already has this name. Choose a different file name.")
+                return
+            if existing and QMessageBox.question(
+                    self, "Replace remote file?", f"A file already exists at {remote}. Replace it with {Path(local).name}?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                self.transfer_status.setText("Upload cancelled. The remote file was not changed.")
+                return
+            if not same_destination():
+                self.transfer_status.setText("The destination changed. Select Upload again.")
+                return
+            self.run_transfer(lambda client, progress: client.upload(local, remote, progress, overwrite=existing is not None),
+                              lambda _: self.transfer_status.setText("Upload complete. Refresh to view remote changes."), "Uploading…")
+        self.run_transfer(lambda client, _: client.remote_entry(remote), checked, "Checking upload destination…")
 
     def download_file(self):
         entry = selected_data(self.remote_files)
@@ -1284,7 +1482,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export failed", str(exc))
 
     def closeEvent(self, event: QCloseEvent):
-        if any(job.isRunning() for job in self.jobs):
+        if self.jobs:
             QMessageBox.information(self, "Transfer in progress", "Wait for the current file operation to finish before closing the workspace.")
             event.ignore()
             return
@@ -1303,6 +1501,7 @@ class MainWindow(QMainWindow):
             self.workspace.settings["window_size"] = [self.width(), self.height()]
             self.workspace.settings["last_page"] = self.pages.currentIndex()
             self.workspace.save()
+            self.record_view.cancel_operation()
             self.store.close()
             self.runtime_dir.cleanup()
         except Exception as exc:

@@ -6,11 +6,12 @@ from copy import deepcopy
 from contextlib import nullcontext
 from collections import defaultdict
 import math
+import re
 import sys
 from typing import Callable
 
 import pyte
-from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtCore import QRect, QSize, Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QKeyEvent, QKeySequence, QPainter
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QMenu
 
@@ -298,6 +299,8 @@ class TerminalWidget(QAbstractScrollArea):
     input_ready = Signal(str)
     resized = Signal(int, int)
     failed = Signal(str)
+    find_requested = Signal()
+    find_status = Signal(str)
 
     def __init__(self, store, session_id: str, parent=None):
         super().__init__(parent)
@@ -308,6 +311,12 @@ class TerminalWidget(QAbstractScrollArea):
         self._top_line = 0
         self._logical_maximum = 0
         self._last_error = None
+        self._find_query = ""
+        self._find_match = None
+        self._find_state = None
+        self._find_timer = QTimer(self)
+        self._find_timer.setInterval(0)
+        self._find_timer.timeout.connect(self._find_batch)
         font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         font.setPointSize(12)
         font.setStyleHint(QFont.StyleHint.Monospace)
@@ -359,6 +368,8 @@ class TerminalWidget(QAbstractScrollArea):
             self._error(error)
         if old_alternate != self.screen.alternate:
             self._selection_start = self._selection_end = None
+            self.cancel_find()
+            self._find_match = None
             follow = True
         self._update_range(follow)
         self.viewport().update()
@@ -492,6 +503,8 @@ class TerminalWidget(QAbstractScrollArea):
             except Exception as error:
                 self._error(error)
             self._selection_start = self._selection_end = None
+            self.cancel_find()
+            self._find_match = None
             self._update_range(follow)
             self.resized.emit(columns, lines)
 
@@ -501,7 +514,13 @@ class TerminalWidget(QAbstractScrollArea):
     def keyPressEvent(self, event):
         modifiers, key = event.modifiers(), event.key()
         ctrl_shift = bool(modifiers & Qt.KeyboardModifier.ControlModifier and modifiers & Qt.KeyboardModifier.ShiftModifier) and not _windows_altgr_text(event)
-        if (sys.platform == "darwin" and event.matches(QKeySequence.StandardKey.Copy)) or (ctrl_shift and key == Qt.Key.Key_C):
+        # Qt uses ControlModifier for the platform command key, including Cmd
+        # on macOS. Physical macOS Ctrl remains available to the remote shell.
+        if modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_A:
+            self.select_all()
+        elif modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_F:
+            self.find_requested.emit()
+        elif (sys.platform == "darwin" and event.matches(QKeySequence.StandardKey.Copy)) or (ctrl_shift and key == Qt.Key.Key_C):
             self.copy_selection()
         elif (sys.platform == "darwin" and event.matches(QKeySequence.StandardKey.Paste)) or (ctrl_shift and key == Qt.Key.Key_V) or (key == Qt.Key.Key_Insert and modifiers & Qt.KeyboardModifier.ShiftModifier):
             self.paste()
@@ -547,6 +566,124 @@ class TerminalWidget(QAbstractScrollArea):
                 right = last_col if number == last_row else len(row)
                 output.append("".join(cell.get("data", " ") for cell in row[left:right]).rstrip())
         return "\n".join(output)
+
+    def select_all(self):
+        """Select the complete current buffer, including disk-backed history."""
+        self.cancel_find()
+        self._find_match = None
+        history = 0 if self.screen.alternate else self._history_count
+        last_row, last_col = max(0, history - 1), None
+        for row in range(self.screen.lines - 1, -1, -1):
+            cells = self.screen.cells(row)
+            used = [column for column, cell in enumerate(cells) if cell.get("data", " ").strip()]
+            if used:
+                last_row = history + row
+                last_col = used[-1] + 1
+                if last_col < len(cells) and cells[last_col].get("data") == "":
+                    last_col += 1
+                break
+        if last_col is None:
+            try:
+                rows = self._rows(last_row, 1)
+                last_col = len(rows[0]) if rows else 0
+            except Exception as error:
+                self._error(error)
+                return
+        self._selection_start, self._selection_end = (0, 0), (last_row, last_col)
+        self.viewport().update()
+
+    @staticmethod
+    def _searchable_row(cells):
+        """Map Unicode text offsets back to terminal cells for highlighting."""
+        text, starts, ends = [], [], []
+        for column, cell in enumerate(cells):
+            data = cell.get("data", " ")
+            end = column + 1
+            if end < len(cells) and cells[end].get("data") == "":
+                end += 1
+            text.append(data)
+            starts.extend([column] * len(data))
+            ends.extend([end] * len(data))
+        return "".join(text), starts, ends
+
+    def cancel_find(self):
+        self._find_timer.stop()
+        self._find_state = None
+
+    def find_text(self, query, backwards=False):
+        """Find literal text across history and the live screen in small batches."""
+        self.cancel_find()
+        if not query:
+            self._find_query, self._find_match = "", None
+            self.find_status.emit("")
+            return
+        total = self._total_rows()
+        previous = self._find_match if query == self._find_query else None
+        if query != self._find_query:
+            self._find_match = None
+        self._find_query = query
+        if previous:
+            anchor = previous[0] if backwards else previous[1]
+            anchor = (min(anchor[0], total - 1), anchor[1])
+        else:
+            anchor = (total - 1, float("inf")) if backwards else (0, 0)
+        # The second pass wraps, including the old match when it is the only one.
+        ranges = [(anchor[0], -1, -1), (total - 1, anchor[0] - 1, -1)] if backwards else [(anchor[0], total, 1), (0, anchor[0] + 1, 1)]
+        self._find_state = dict(pattern=re.compile(re.escape(query), re.IGNORECASE),
+                                backwards=backwards, anchor=anchor, ranges=ranges,
+                                phase=0, row=ranges[0][0], alternate=self.screen.alternate)
+        self.find_status.emit("Searching…")
+        self._find_timer.start()
+
+    def _find_batch(self):
+        state = self._find_state
+        if state is None:
+            return
+        if state["alternate"] != self.screen.alternate:
+            self.cancel_find()
+            return
+        _, stop, step = state["ranges"][state["phase"]]
+        count = min(256, abs(stop - state["row"]))
+        if not count:
+            if state["phase"] == 0:
+                state["phase"] = 1
+                state["row"] = state["ranges"][1][0]
+            else:
+                self.cancel_find()
+                self._find_match = None
+                self.find_status.emit("No matches")
+            return
+        start = state["row"] if step == 1 else state["row"] - count + 1
+        try:
+            rows = self._rows(start, count)
+            numbered = list(enumerate(rows, start))
+            for number, cells in numbered[::step]:
+                text, starts, ends = self._searchable_row(cells)
+                matches = state["pattern"].finditer(text)
+                found = None
+                for match in matches:
+                    first, last = (number, starts[match.start()]), (number, ends[match.end() - 1])
+                    before = last <= state["anchor"]
+                    after = first >= state["anchor"]
+                    eligible = (before if state["backwards"] else after) if state["phase"] == 0 else (not before if state["backwards"] else not after)
+                    if eligible:
+                        found = (first, last)
+                        if not state["backwards"]:
+                            break
+                if found:
+                    wrapped = state["phase"] == 1
+                    self.cancel_find()
+                    self._find_match = found
+                    self._selection_start, self._selection_end = found
+                    self.scroll_to_line(max(0, number - self._visible_rows() // 2))
+                    self.find_status.emit("Match (wrapped)" if wrapped else "Match")
+                    return
+        except Exception as error:
+            self.cancel_find()
+            self.find_status.emit("Search failed")
+            self._error(error)
+            return
+        state["row"] += step * count
 
     def copy_selection(self):
         try:
@@ -610,6 +747,9 @@ class TerminalWidget(QAbstractScrollArea):
         copy.setEnabled(bool(self._selection() and self._selection_start != self._selection_end))
         paste = menu.addAction("Paste", self.paste)
         paste.setEnabled(self._connected)
+        menu.addSeparator()
+        menu.addAction("Select all", self.select_all)
+        menu.addAction("Find…", self.find_requested.emit)
         menu.addSeparator()
         menu.addAction("Jump to live output", lambda: self.scroll_to_line(self._logical_maximum))
         menu.exec(event.globalPos())
