@@ -24,6 +24,35 @@ class RecordingView(QPlainTextEdit):
     status = Signal(str)
     match_found = Signal(int, str, int, int)
 
+    @staticmethod
+    def search_archive(store, sessions, query):
+        """Yield one short preview per matching session, yielding control between chunks."""
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
+        for index, session_id in enumerate(sessions):
+            renderer = TranscriptRenderer()
+            count = store.output_count(session_id)
+            snippet = None
+            for offset in range(0, count, 100):
+                chunks = store.read_output(session_id, offset, min(100, count - offset))
+                for position, chunk in enumerate(chunks, offset + 1):
+                    renderer.feed(chunk)
+                    # Search finished lines only. A later chunk may overwrite the
+                    # unfinished line, even across a storage page boundary.
+                    text = renderer.drain()
+                    if position == count:
+                        text += renderer.current_line
+                    match = pattern.search(text)
+                    if match:
+                        start = max(text.rfind("\n", 0, match.start()) + 1, match.start() - 22)
+                        snippet = text[start:start + 128].partition("\n")[0]
+                        if start and text[start - 1] != "\n":
+                            snippet = "…" + snippet
+                        break
+                    yield None
+                if snippet is not None:
+                    break
+            yield index, snippet
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.store = None

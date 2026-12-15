@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+from html import escape
 import os
 from pathlib import Path
 from datetime import datetime
@@ -11,14 +12,14 @@ import queue
 import sys
 import tempfile
 
-from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSettings, QSize
-from PySide6.QtGui import QFont, QCloseEvent, QAction, QKeySequence, QIcon
+from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSettings, QSize, QUrl, QItemSelectionModel
+from PySide6.QtGui import QFont, QCloseEvent, QAction, QKeySequence, QIcon, QDesktopServices, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QLineEdit,
-    QComboBox, QSpinBox, QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
+    QComboBox, QSpinBox, QDialog, QFileDialog,
     QMessageBox, QInputDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
     QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView,
-    QAbstractItemView, QSplitter, QPlainTextEdit, QProgressBar, QScrollArea, QLayout,
+    QAbstractItemView, QSplitter, QPlainTextEdit, QProgressBar, QTextBrowser,
     QTreeWidget, QTreeWidgetItem,
 )
 
@@ -32,37 +33,24 @@ from .transcript import TranscriptRenderer
 from .terminal import TerminalWidget
 from .transport import ChangedHostKey, SessionWorker, replace_host_key, trust_host_key
 from .transfers import TransferClient, UnknownHostKey
-from .transfer_ui import TransferFileItem, format_modified
+from .transfer_queue import TransferQueue, Transfer
+from .transfer_ui import TransferFileItem, format_modified, format_size, reveal_file
 from .tftp import TFTPServer
-from .theme import apply_theme
-
-
-def label(text, kind=None):
-    result = QLabel(text)
-    if kind:
-        result.setObjectName(kind)
-    return result
-
-
-def button(text, callback=None, primary=False):
-    result = QPushButton(text)
-    if primary:
-        result.setObjectName("primary")
-    if callback:
-        result.clicked.connect(callback)
-    return result
+from .theme import DEFAULT_THEME, apply_theme
+from .appearance import SettingsDialog, reduced_motion, saved_theme
+from .icons import icon
+from .shell import Sidebar, FileDelegate, ProtocolDelegate, brand, button, detail_rows, divider, label
 
 
 def table(headers):
     result = QTableWidget(0, len(headers))
     result.setHorizontalHeaderLabels(headers)
     result.verticalHeader().hide()
-    result.verticalHeader().setDefaultSectionSize(54)
+    result.verticalHeader().setDefaultSectionSize(44)
     result.setSelectionBehavior(QAbstractItemView.SelectRows)
     result.setSelectionMode(QAbstractItemView.SingleSelection)
     result.setEditTriggers(QAbstractItemView.NoEditTriggers)
     result.setShowGrid(False)
-    result.setAlternatingRowColors(True)
     result.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
     result.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     return result
@@ -107,17 +95,16 @@ class Welcome(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(40, 36, 40, 36)
         layout.setSpacing(16)
-        layout.addWidget(label("PiNT", "brand"))
-        layout.addWidget(label("TERMINAL", "eyebrow"))
+        layout.addLayout(brand())
         layout.addSpacing(12)
-        layout.addWidget(label("Your network. Your workspace.", "title"))
+        layout.addWidget(label("Choose a workspace", "title"))
         intro = label("SSH, Telnet and file transfer in one place.\nYour connections and recordings stay encrypted on your device.", "muted")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         layout.addSpacing(12)
-        layout.addWidget(button("Create encrypted workspace", self.create, True))
-        layout.addWidget(button("Open workspace", self.open))
-        layout.addWidget(button("Import portable workspace", self.import_bundle))
+        layout.addWidget(button("Create encrypted workspace", self.create, True, glyph="plus"))
+        layout.addWidget(button("Open workspace", self.open, glyph="folder"))
+        layout.addWidget(button("Import portable workspace", self.import_bundle, glyph="download"))
         self.recent = QSettings().value("last_workspace", "")
         if self.recent and Path(self.recent).is_file():
             layout.addWidget(button(f"Unlock {Path(self.recent).stem}", lambda: self.open(self.recent)))
@@ -214,9 +201,9 @@ class SessionPane(QWidget):
         self.state = label("Ready", "muted")
         controls.addWidget(self.state)
         controls.addStretch()
-        controls.addWidget(label("●  Recording encrypted output", "eyebrow"))
+        controls.addWidget(label("●  Encrypted recording", "eyebrow"))
         controls.addWidget(button("Select all", self.select_all))
-        controls.addWidget(button("Find…", self.show_find))
+        controls.addWidget(button("Find…", self.show_find, glyph="search"))
         self.reconnect_button = button("Reconnect", self.reconnect)
         self.disconnect_button = button("Disconnect", self.disconnect)
         controls.addWidget(self.reconnect_button)
@@ -438,10 +425,12 @@ class SessionPane(QWidget):
 class MainWindow(QMainWindow):
     tftp_event = Signal(str)
 
-    def __init__(self, workspace, demo=False):
+    def __init__(self, workspace, demo=False, settings=None):
         super().__init__()
         self.workspace = workspace
         self.demo = demo
+        self.settings = settings
+        self.reduce_motion = reduced_motion(settings)
         self.store = RecordStore(workspace.recordings_path, workspace.key)
         self.runtime_dir = tempfile.TemporaryDirectory(prefix="pint-runtime-")
         self.known_hosts_path = Path(self.runtime_dir.name) / "known_hosts"
@@ -462,33 +451,9 @@ class MainWindow(QMainWindow):
         shell = QHBoxLayout(root)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
-        sidebar = QFrame()
-        sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(212)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(16, 26, 16, 16)
-        side.setSpacing(8)
-        side.addWidget(label("PiNT", "brand"))
-        side.addWidget(label("TERMINAL", "eyebrow"))
-        side.addSpacing(30)
-        side.addWidget(label("WORKSPACE", "muted"))
-        self.nav = []
-        for index, title in enumerate(["Vault", "Terminal sessions", "Recordings", "File transfer", "TFTP host"]):
-            nav = button(title, lambda checked=False, i=index: self.show_page(i))
-            nav.setObjectName("nav")
-            nav.setCheckable(True)
-            self.nav.append(nav)
-            side.addWidget(nav)
-        side.addStretch()
-        side.addWidget(label("LOCAL & ENCRYPTED", "eyebrow"))
-        workspace_name = label(workspace.path.stem)
-        workspace_name.setWordWrap(True)
-        side.addWidget(workspace_name)
-        side.addWidget(button("Export workspace", self.export_workspace))
-        side.addWidget(button("Lock && close", self.close))
-        side.addSpacing(8)
-        side.addWidget(label(f"Version {__version__}", "muted"))
-        shell.addWidget(sidebar)
+        self.sidebar = Sidebar(self)
+        self.sidebar.page_requested.connect(self.show_page)
+        shell.addWidget(self.sidebar)
         self.pages = QStackedWidget()
         shell.addWidget(self.pages, 1)
         self.make_hosts_page()
@@ -496,7 +461,13 @@ class MainWindow(QMainWindow):
         self.make_recordings_page()
         self.make_transfer_page()
         self.make_tftp_page()
-        self.statusBar().showMessage("Workspace unlocked • Changes save automatically" + (" • Demo data only" if demo else ""))
+        self.statusBar().setSizeGripEnabled(False)
+        self.statusBar().addPermanentWidget(label(f"PiNT Terminal   {__version__}", "caption"))
+        self.statusBar().showMessage("Demo workspace   ·   Sample data only" if demo else "Workspace unlocked   ·   Changes save automatically")
+        preferences = QAction("Settings", self)
+        preferences.setShortcut(QKeySequence("Ctrl+,"))
+        preferences.triggered.connect(self.show_settings)
+        self.addAction(preferences)
         self.refresh_hosts()
         self.show_page(0)
         new_action = QAction("New device", self)
@@ -505,97 +476,137 @@ class MainWindow(QMainWindow):
         self.addAction(new_action)
         self.tftp_event.connect(self.tftp_log.appendPlainText)
 
-    def page(self, eyebrow, title, subtitle):
+    def show_settings(self):
+        dialog = SettingsDialog(self, self.settings)
+        dialog.appearance_changed.connect(lambda: self.update_appearance(dialog.reduce_motion.isChecked()))
+        dialog.exec()
+        dialog.deleteLater()
+
+    def update_appearance(self, reduce_motion):
+        self.reduce_motion = reduce_motion
+        self.host_tree.setAnimated(not reduce_motion)
+        self.sidebar.select(self.pages.currentIndex(), False)
+        self.sidebar.refresh_icons()
+        for control in self.findChildren(QPushButton):
+            if name := control.property("pintIcon"):
+                control.setIcon(icon(name, control.property("pintRole"), control.iconSize().width()))
+        self.search_action.setIcon(icon("search"))
+        for index in range(self.host_tree.topLevelItemCount()):
+            group = self.host_tree.topLevelItem(index)
+            group.setIcon(0, icon("folder", "accent"))
+            for row in range(group.childCount()):
+                group.child(row).setIcon(0, icon("device"))
+        self.update_details()
+
+    def page(self, title, subtitle=None, *, actions=()):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        layout.setContentsMargins(28, 26, 28, 22)
-        layout.setSpacing(18)
-        layout.addWidget(label(eyebrow, "eyebrow"))
-        layout.addWidget(label(title, "title"))
-        layout.addWidget(label(subtitle, "muted"))
+        layout.setContentsMargins(26, 24, 26, 20)
+        layout.setSpacing(16)
+        header = QHBoxLayout()
+        heading = QVBoxLayout()
+        heading.setSpacing(5)
+        heading.addWidget(label(title, "title"))
+        if subtitle is not None:
+            heading.addWidget(label(subtitle, "muted") if isinstance(subtitle, str) else subtitle)
+        header.addLayout(heading, 1)
+        for action in actions:
+            header.addWidget(action)
+        layout.addLayout(header)
         self.pages.addWidget(widget)
         return layout
 
     def show_page(self, index):
         self.pages.setCurrentIndex(index)
-        for i, nav in enumerate(self.nav):
-            nav.setChecked(index == i)
+        self.sidebar.select(index, not self.reduce_motion)
         if index == 2:
             self.refresh_records()
 
     def make_hosts_page(self):
-        layout = self.page("ENCRYPTED VAULT", "Groups, then devices.", "Organise your devices by site or project. Set shared credentials once per group.")
-        bar = QHBoxLayout()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search groups, devices, addresses or tags…")
-        self.search.setAccessibleName("Search vault")
-        self.search.textChanged.connect(self.filter_hosts)
-        bar.addWidget(self.search, 1)
-        bar.addWidget(button("+ New group", self.new_group))
-        bar.addWidget(button("+ New device", self.new_host, True))
-        layout.addLayout(bar)
         self.host_count = label("", "muted")
-        layout.addWidget(self.host_count)
+        layout = self.page("Device vault", self.host_count, actions=[
+            button("New group", self.new_group, glyph="new_folder"),
+            button("New device", self.new_host, True, glyph="plus"),
+        ])
         split = QSplitter()
+        split.setHandleWidth(16)
+        split.setChildrenCollapsible(False)
+        browser = QWidget()
+        browse_layout = QVBoxLayout(browser)
+        browse_layout.setContentsMargins(0, 0, 0, 0)
+        browse_layout.setSpacing(12)
+        self.search = QLineEdit()
+        self.search_action = self.search.addAction(icon("search"), QLineEdit.LeadingPosition)
+        self.search_action.triggered.connect(self.search.setFocus)
+        self.search.setPlaceholderText("Search groups, devices, addresses or tags")
+        self.search.setAccessibleName("Search vault")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.filter_hosts)
+        browse_layout.addWidget(self.search)
         self.host_tree = QTreeWidget()
         self.host_tree.setHeaderLabels(["GROUP / DEVICE", "ADDRESS", "PROTOCOL"])
         self.host_tree.setAccessibleName("Vault groups and devices")
         self.host_tree.setRootIsDecorated(True)
-        self.host_tree.setIndentation(22)
+        self.host_tree.setIndentation(19)
+        self.host_tree.setAnimated(not self.reduce_motion)
+        self.host_tree.setItemDelegateForColumn(2, ProtocolDelegate(self.host_tree))
         self.host_tree.setUniformRowHeights(True)
         self.host_tree.setSelectionMode(QAbstractItemView.SingleSelection)
         self.host_tree.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.host_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.host_tree.header().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.host_tree.header().setSectionResizeMode(1, QHeaderView.Interactive)
+        self.host_tree.setColumnWidth(1, 156)
+        self.host_tree.header().setStretchLastSection(False)
         self.host_tree.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.host_tree.itemSelectionChanged.connect(self.update_details)
         self.host_tree.itemDoubleClicked.connect(lambda item, _: self.connect_selected() if item.parent() else None)
         self._group_expansion = {}
-        split.addWidget(self.host_tree)
+        browse_layout.addWidget(self.host_tree, 1)
+        split.addWidget(browser)
         details = QFrame()
         details.setObjectName("panel")
-        details.setMinimumWidth(270)
-        details.setMaximumWidth(340)
+        details.setMinimumWidth(272)
+        details.setMaximumWidth(338)
         detail_layout = QVBoxLayout(details)
-        detail_layout.setContentsMargins(22, 22, 22, 22)
+        detail_layout.setContentsMargins(18, 20, 18, 18)
         detail_layout.setSpacing(14)
-        detail_scroll = QScrollArea()
-        detail_scroll.setWidgetResizable(True)
-        detail_scroll.setFrameShape(QFrame.NoFrame)
-        detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        detail_scroll.setFocusPolicy(Qt.StrongFocus)
-        detail_scroll.setAccessibleName("Vault selection details")
-        detail_scroll.setStyleSheet("QScrollArea { background: transparent; border: 0; }")
-        detail_scroll.viewport().setAutoFillBackground(False)
-        detail_content = QWidget()
-        content_layout = QVBoxLayout(detail_content)
-        content_layout.setContentsMargins(0, 0, 6, 0)
-        content_layout.setSpacing(18)
-        content_layout.setSizeConstraint(QLayout.SetMinAndMaxSize)
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        self.detail_mark = label("", "emblem")
+        self.detail_mark.setAlignment(Qt.AlignCenter)
+        self.detail_mark.setFixedSize(44, 44)
+        head.addWidget(self.detail_mark)
+        headings = QVBoxLayout()
+        headings.setSpacing(3)
         self.detail_kind = label("GROUP DETAILS", "eyebrow")
-        content_layout.addWidget(self.detail_kind)
-        self.detail_title = label("Create your first group", "section")
-        self.detail_title.setTextFormat(Qt.PlainText)
+        headings.addWidget(self.detail_kind)
+        self.detail_title = label("", "detailTitle")
+        self.detail_title.ensurePolished()
         self.detail_title.setWordWrap(True)
-        content_layout.addWidget(self.detail_title)
-        self.detail_body = label("", "muted")
-        self.detail_body.setTextFormat(Qt.PlainText)
-        self.detail_body.setWordWrap(True)
-        self.detail_body.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        content_layout.addWidget(self.detail_body)
-        content_layout.addStretch()
-        detail_scroll.setWidget(detail_content)
-        detail_content.setAutoFillBackground(False)
-        detail_layout.addWidget(detail_scroll, 1)
-        self.connect_button = button("Connect", self.connect_selected, True)
-        self.add_device_button = button("+ Add device to group", self.new_host, True)
-        self.edit_button = button("Edit group", self.edit_selection)
-        self.delete_button = button("Delete group", self.delete_selection)
-        self.delete_button.setObjectName("danger")
-        for control in [self.connect_button, self.add_device_button, self.edit_button, self.delete_button]:
-            detail_layout.addWidget(control)
+        headings.addWidget(self.detail_title)
+        head.addLayout(headings, 1)
+        detail_layout.addLayout(head)
+        detail_layout.addWidget(divider())
+        self.detail_body = QTextBrowser()
+        self.detail_body.setAccessibleName("Vault selection details")
+        self.detail_body.setFrameShape(QFrame.NoFrame)
+        self.detail_body.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.detail_body.document().setDocumentMargin(0)
+        self.detail_body.setOpenLinks(False)
+        detail_layout.addWidget(self.detail_body, 1)
+        self.connect_button = button("Connect", self.connect_selected, True, glyph="terminal")
+        self.add_device_button = button("Add device to group", self.new_host, True, glyph="plus")
+        self.edit_button = button("Edit group", self.edit_selection, glyph="edit")
+        self.delete_button = button("Delete group", self.delete_selection, glyph="delete", kind="danger")
+        detail_layout.addWidget(self.connect_button)
+        detail_layout.addWidget(self.add_device_button)
+        actions = QHBoxLayout()
+        actions.addWidget(self.edit_button)
+        actions.addWidget(self.delete_button)
+        detail_layout.addLayout(actions)
         split.addWidget(details)
-        split.setSizes([750, 300])
+        split.setStretchFactor(0, 1)
+        split.setSizes([750, 296])
         layout.addWidget(split, 1)
 
     def selected_host(self):
@@ -653,8 +664,10 @@ class MainWindow(QMainWindow):
             if query and query not in group.name.casefold() and not matches:
                 continue
             count = f"{len(matches)} of {len(members)}" if len(matches) != len(members) else str(len(members))
-            item = QTreeWidgetItem([f"{group.name}   ·   {count} devices", "", ""])
-            item.setSizeHint(0, QSize(0, 46))
+            unit = "device" if len(members) == 1 else "devices"
+            item = QTreeWidgetItem([f"{group.name}   ·   {count} {unit}", "", ""])
+            item.setIcon(0, icon("folder", "accent"))
+            item.setSizeHint(0, QSize(0, 44))
             item.setData(0, Qt.UserRole, group.name)
             item.setData(0, Qt.UserRole + 1, "group")
             item.setToolTip(0, f"{group.name}: select to edit shared credentials")
@@ -667,7 +680,9 @@ class MainWindow(QMainWindow):
                 selected_item = item
             for host in sorted(matches, key=lambda h: h.name.casefold()):
                 child = QTreeWidgetItem([host.name, host.address, host.protocol.upper()])
-                child.setSizeHint(0, QSize(0, 46))
+                child.setIcon(0, icon("device"))
+                child.setToolTip(1, host.address)
+                child.setSizeHint(0, QSize(0, 44))
                 child.setData(0, Qt.UserRole, host.id)
                 child.setData(0, Qt.UserRole + 1, "host")
                 source = "Group credentials" if host.inherit_credentials else "Custom credentials"
@@ -682,8 +697,10 @@ class MainWindow(QMainWindow):
         if target:
             self.host_tree.setCurrentItem(target)
         self.host_tree.blockSignals(False)
-        count = f"{visible_devices} of {len(self.workspace.hosts)} devices" if query else f"{len(self.workspace.hosts)} devices"
-        self.host_count.setText(f"{len(self.workspace.groups)} groups    ·    {count}    ·    Stored locally")
+        groups, devices = len(self.workspace.groups), len(self.workspace.hosts)
+        count = f"{visible_devices} of {devices}" if query else str(devices)
+        self.host_count.setText(f"{groups} {'group' if groups == 1 else 'groups'}    ·    "
+                                f"{count} {'device' if devices == 1 else 'devices'}")
         self.update_details()
 
     def update_details(self):
@@ -700,32 +717,47 @@ class MainWindow(QMainWindow):
         self.delete_button.setEnabled(host is not None or (group is not None and not members))
         self.delete_button.setToolTip("Move or delete its devices before deleting this group." if not host and members else "")
         self.detail_kind.setText("DEVICE DETAILS" if host else "GROUP DETAILS")
-        if host:
-            effective = self.workspace.resolve_host(host)
-            source = f"Group defaults ({host.group})" if host.inherit_credentials else "Custom for this device"
-            self.detail_title.setText(host.name)
-            self.detail_body.setText(f"{host.protocol.upper()}  /  {host.address}:{host.port}\n\n"
-                                     f"Group: {host.group}\n\nCredentials: {source}\n"
-                                     f"Username: {effective.username or 'Not set'}\n"
-                                     f"Password: {'Saved' if effective.password else 'Not set'}\n"
-                                     f"SSH key: {'Selected' if effective.key_path else 'Not set'}\n\n"
-                                     f"Tags: {host.tags or 'None'}\n\n"
-                                     + ("Telnet login is interactive.\n\n" if host.protocol == "telnet" else "")
-                                     + f"Reconnect: {'automatic' if host.auto_reconnect else 'manual'}")
-        elif group:
-            inherited = sum(h.inherit_credentials for h in members)
-            self.detail_title.setText(group.name)
-            self.detail_body.setText(f"{len(members)} devices\n{inherited} use group credentials\n"
-                                     f"{len(members) - inherited} use custom credentials\n\n"
-                                     f"DEFAULT CREDENTIALS\nUsername: {group.username or 'Not set'}\n"
-                                     f"Password: {'Saved' if group.password else 'Not set'}\n"
-                                     f"SSH key: {'Selected' if group.key_path else 'Not set'}\n\n"
-                                     "New devices use these defaults. Set custom credentials in a device's settings when needed.\n\n"
-                                     "Changes apply to new sessions and file operations. Existing sessions keep their credentials.")
-        else:
+        mark = icon("device" if host else "folder", "accent", 24)
+        self.detail_mark.setPixmap(mark.pixmap(QSize(24, 24), self.devicePixelRatioF()))
+        if not group:
             self.detail_title.setText("No matches" if self.search.text() else "Create your first group")
-            self.detail_body.setText("Try another group, device name, address or tag." if self.search.text()
-                                     else "Create a group for a site or project, set its default credentials, then add your devices.")
+            self.detail_title.setToolTip("")
+            self.detail_body.setPlainText("Try another group, device name, address or tag." if self.search.text()
+                                          else "Create a group for a site or project, then add your devices.")
+            return
+        title = host.name if host else group.name
+        self.detail_title.setText(self.detail_title.fontMetrics().elidedText(title, Qt.ElideRight, 176))
+        self.detail_title.setToolTip(f"<qt>{escape(title)}</qt>")
+        effective = self.workspace.resolve_host(host) if host else group
+        credentials = [
+            ("Username", effective.username or "Not set"),
+            ("Password", "Saved" if effective.password else "Not set"),
+            ("SSH key", "Selected" if effective.key_path else "Not set"),
+        ]
+        if host:
+            credentials.insert(0, ("Source", "Group defaults" if host.inherit_credentials else "Custom"))
+            sections = [
+                ("CONNECTION", [("Group", host.group), ("Protocol", host.protocol.upper()),
+                                ("Address", host.address), ("Port", host.port),
+                                ("Tags", host.tags or "None")]),
+                ("CREDENTIALS", credentials),
+            ]
+            notes = []
+            if host.protocol == "telnet":
+                notes.append("Telnet login is interactive.")
+            if host.protocol in ("ssh", "telnet"):
+                notes.append("Reconnect automatically." if host.auto_reconnect else "Reconnect manually.")
+            note = " ".join(notes)
+            self.connect_button.setText("Browse files" if host.protocol in ("ftp", "sftp") else "Connect")
+        else:
+            inherited = sum(h.inherit_credentials for h in members)
+            sections = [
+                ("DEVICES", [("Total", len(members)), ("Using group defaults", inherited),
+                             ("Custom credentials", len(members) - inherited)]),
+                ("GROUP DEFAULTS", credentials),
+            ]
+            note = "Changes apply to new sessions and file transfers. Open sessions keep their credentials."
+        self.detail_body.setHtml(detail_rows(sections, note))
 
     def save_workspace(self):
         self.workspace.save()
@@ -848,14 +880,30 @@ class MainWindow(QMainWindow):
         self.refresh_hosts()
 
     def make_sessions_page(self):
-        layout = self.page("LIVE TERMINALS", "Stay connected.", "Each tab keeps its own recording and disk-backed scrollback.")
+        layout = self.page("Terminal sessions")
         self.session_tabs = QTabWidget()
         self.session_tabs.setTabsClosable(True)
         self.session_tabs.tabCloseRequested.connect(self.close_session)
+        self.session_empty = QFrame()
+        self.session_empty.setObjectName("panel")
+        empty = QVBoxLayout(self.session_empty)
+        empty.setSpacing(12)
+        empty.addStretch()
+        empty.addWidget(label("No open sessions", "section"), alignment=Qt.AlignCenter)
+        empty.addWidget(label("Choose an SSH or Telnet device in the vault to connect.", "muted"), alignment=Qt.AlignCenter)
+        empty.addWidget(button("Open vault", lambda: self.show_page(0), True, glyph="vault"), alignment=Qt.AlignCenter)
+        empty.addStretch()
+        layout.addWidget(self.session_empty, 1)
         layout.addWidget(self.session_tabs, 1)
+        self.session_tabs.hide()
+        self.session_tabs.currentChanged.connect(self.show_session_tabs)
         shortcuts = ("Select all: Cmd+A  ·  Find: Cmd+F  ·  Copy: Cmd+C  ·  Paste: Cmd+V" if sys.platform == "darwin" else
                      "Select all: Ctrl+A  ·  Find: Ctrl+F  ·  Copy: Ctrl+Shift+C  ·  Paste: Ctrl+Shift+V")
         layout.addWidget(label(shortcuts, "muted"))
+
+    def show_session_tabs(self, index):
+        self.session_empty.setVisible(index < 0)
+        self.session_tabs.setVisible(index >= 0)
 
     def connect_selected(self):
         host = self.selected_host()
@@ -967,8 +1015,32 @@ class MainWindow(QMainWindow):
             return False
 
     def make_recordings_page(self):
-        layout = self.page("SESSION ARCHIVE", "Nothing lost on disconnect.", "Encrypted output from every terminal session, ready to revisit.")
+        layout = self.page("Recordings")
+        archive_bar = QHBoxLayout()
+        self.archive_query = QLineEdit()
+        self.archive_query.setPlaceholderText("Search output across all recordings")
+        self.archive_query.setAccessibleName("Search all recordings")
+        self.archive_query.setClearButtonEnabled(True)
+        self.archive_query.returnPressed.connect(self.search_archive)
+        self.archive_query.textChanged.connect(self.reset_archive)
+        archive_bar.addWidget(self.archive_query, 1)
+        self.archive_button = button("Search all", self.toggle_archive_search, True, glyph="search")
+        archive_bar.addWidget(self.archive_button)
+        self.archive_status = label("", "muted")
+        archive_bar.addWidget(self.archive_status)
+        layout.addLayout(archive_bar)
+        self.archive_timer = QTimer(self)
+        self.archive_timer.timeout.connect(self.advance_archive_search)
+        self.archive_task = None
+        self.archive_results = table(["DEVICE", "STARTED", "FIRST MATCH"])
+        for column, width in enumerate([180, 200]):
+            self.archive_results.horizontalHeader().setSectionResizeMode(column, QHeaderView.Interactive)
+            self.archive_results.setColumnWidth(column, width)
+        self.archive_results.itemSelectionChanged.connect(self.open_archive_result)
+        self.archive_results.hide()
+        layout.addWidget(self.archive_results, 2)
         self.records = table(["HOST", "PROTOCOL", "STARTED", "STATUS"])
+        self.records.setItemDelegateForColumn(1, ProtocolDelegate(self.records))
         self.records.itemSelectionChanged.connect(self.read_record)
         layout.addWidget(self.records, 2)
         self.record_view = RecordingView()
@@ -980,8 +1052,8 @@ class MainWindow(QMainWindow):
         self.record_view.status.connect(self.statusBar().showMessage)
         tools = QHBoxLayout()
         tools.addWidget(button("Select all", self.record_view.selectAll))
-        tools.addWidget(button("Copy", self.record_view.copy))
-        tools.addWidget(button("Find…", self.show_record_find))
+        tools.addWidget(button("Copy", self.record_view.copy, glyph="copy"))
+        tools.addWidget(button("Find…", self.show_record_find, glyph="search"))
         tools.addStretch()
         layout.addLayout(tools)
         self.record_find_bar = QWidget()
@@ -1019,13 +1091,90 @@ class MainWindow(QMainWindow):
         row.addWidget(self.record_next)
         row.addWidget(self.record_position)
         row.addStretch()
-        row.addWidget(button("Export raw transcript", self.export_record))
-        row.addWidget(button("Refresh", self.refresh_records))
+        row.addWidget(button("Export raw transcript", self.export_record, glyph="export"))
+        row.addWidget(button("Refresh", self.refresh_records, glyph="refresh"))
         layout.addLayout(row)
         self.record_offset = 0
         self._record_session_id = None
         self._record_renderer = None
         self._record_next_offset = 0
+
+    def cancel_archive_search(self):
+        self.archive_timer.stop()
+        self.archive_task = None
+        self.archive_button.setText("Search all")
+
+    def reset_archive(self):
+        self.cancel_archive_search()
+        if not self.archive_results.isHidden():
+            self.record_view.cancel_operation()
+            self.archive_results.hide()
+            self.archive_results.setRowCount(0)
+            self.records.show()
+        self.archive_status.clear()
+
+    def toggle_archive_search(self):
+        if self.archive_timer.isActive():
+            self.cancel_archive_search()
+            self.archive_status.setText("Stopped")
+        else:
+            self.search_archive()
+
+    def search_archive(self):
+        query = self.archive_query.text()
+        self.reset_archive()
+        if not query:
+            self.archive_query.setFocus()
+            return
+        self.refresh_records()
+        self.close_record_find()
+        self.records.setCurrentCell(-1, -1)
+        self.records.hide()
+        self.archive_results.show()
+        self.archive_query.setFocus()
+        sessions = [self.records.item(row, 0).data(Qt.UserRole) for row in range(self.records.rowCount())]
+        self.archive_task = RecordingView.search_archive(self.store, sessions, query)
+        self.archive_button.setText("Stop")
+        self.archive_status.setText(f"Searching 0 of {len(sessions)}")
+        self.archive_timer.start(0)
+
+    def advance_archive_search(self):
+        if self.archive_task is None:
+            return
+        try:
+            result = next(self.archive_task)
+        except StopIteration:
+            self.cancel_archive_search()
+            count = self.archive_results.rowCount()
+            self.archive_status.setText(f"{count} matching recording{'s' if count != 1 else ''}" if count else "No matches")
+            return
+        except Exception as exc:
+            self.cancel_archive_search()
+            self.archive_status.setText("Search failed")
+            self.statusBar().showMessage(f"Archive search stopped: {exc}")
+            return
+        if result is None:
+            return
+        row, snippet = result
+        self.archive_status.setText(f"Searching {row + 1} of {self.records.rowCount()}")
+        if snippet is not None:
+            device = self.records.item(row, 0)
+            started = self.records.item(row, 2)
+            put_row(self.archive_results, [device.text(), started.text(), snippet], row)
+            self.archive_results.item(self.archive_results.rowCount() - 1, 2).setToolTip(
+                f"<qt>{escape(snippet)}</qt>")
+
+    def open_archive_result(self):
+        row = selected_data(self.archive_results)
+        if row is None:
+            return
+        if self.records.currentRow() == row:
+            self.read_record()
+        else:
+            self.records.selectRow(row)
+        self.record_find.setText(self.archive_query.text())
+        self.record_find_bar.show()
+        self.find_record()
 
     def show_record_find(self):
         self.record_find_bar.show()
@@ -1052,6 +1201,7 @@ class MainWindow(QMainWindow):
     def refresh_records(self):
         if not hasattr(self, "records"):
             return
+        self.reset_archive()
         selected = selected_data(self.records)
         self.records.setRowCount(0)
         try:
@@ -1075,6 +1225,9 @@ class MainWindow(QMainWindow):
         if not session_id:
             self.record_view.set_record(self.store, None, 0, 0)
             self.record_view.clear()
+            self.record_position.clear()
+            self.record_prev.setEnabled(False)
+            self.record_next.setEnabled(False)
             self._record_session_id = None
             self._record_renderer = None
             self._record_next_offset = 0
@@ -1127,89 +1280,167 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export failed", str(exc))
 
     def make_transfer_page(self):
-        layout = self.page("FILE TRANSFER", "From here to there.", "Browse local and remote files, then upload or download over SFTP or FTP.")
+        layout = self.page("File transfer", "Select multiple files with Shift or " + ("Cmd" if sys.platform == "darwin" else "Ctrl") + " to queue uploads or downloads.")
+        self.local_folder = None
+        self.local_history = []
+        self.remote_history = []
         bar = QHBoxLayout()
+        bar.addWidget(label("Saved device", "muted"))
         self.transfer_hosts = QComboBox()
         self.transfer_hosts.setMinimumWidth(260)
-        self.remote_location = QLineEdit(".")
-        self.remote_location.returnPressed.connect(self.list_remote)
-        bar.addWidget(self.transfer_hosts)
-        bar.addWidget(self.remote_location, 1)
-        bar.addWidget(button("Connect / refresh", self.list_remote, True))
+        self.transfer_hosts.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        bar.addWidget(self.transfer_hosts, 1)
+        bar.addWidget(button("Connect / refresh", self.list_remote, True, glyph="refresh"))
         layout.addLayout(bar)
+
         panes = QHBoxLayout()
+        panes.setSpacing(16)
         local = QVBoxLayout()
-        local.addWidget(label("LOCAL DEVICE", "eyebrow"))
+        local.setSpacing(8)
+        local_header = QHBoxLayout()
+        local_header.addWidget(label("Local device", "section"), 1)
+        self.open_file_button = button("Open file", self.open_local_file, glyph="open")
+        self.open_file_button.setToolTip("Open the selected local file in its default application. Only open files you trust.")
+        self.open_file_button.setEnabled(False)
+        reveal = "Show in Finder" if sys.platform == "darwin" else "Show in Explorer"
+        self.reveal_button = button(reveal, self.reveal_local_file, glyph="folder")
+        self.reveal_button.setEnabled(False)
+        self.reveal_button.setVisible(sys.platform in ("darwin", "win32"))
+        local_header.addWidget(self.reveal_button)
+        local_header.addWidget(self.open_file_button)
+        local.addLayout(local_header)
         local_bar = QHBoxLayout()
+        self.local_back_button = button("Back", self.local_back, glyph="back")
+        self.local_back_button.setAccessibleName("Back to previous local folder")
+        self.local_back_button.setEnabled(False)
+        local_bar.addWidget(self.local_back_button)
         self.local_path = QLineEdit(str(Path.home()))
+        self.local_path.setAccessibleName("Local folder")
         self.local_path.returnPressed.connect(self.list_local)
-        local_bar.addWidget(self.local_path)
-        local_bar.addWidget(button("Browse", self.choose_local))
+        local_bar.addWidget(self.local_path, 1)
+        local_bar.addWidget(button("Browse", self.choose_local, glyph="folder"))
         local.addLayout(local_bar)
-        self.local_files = table(["NAME", "SIZE", "MODIFIED"])
-        self.local_files.setSortingEnabled(True)
-        self.local_files.sortByColumn(0, Qt.AscendingOrder)
-        self.local_files.horizontalHeader().setToolTip("Click a heading to sort. Modified dates use your local time.")
+        self.local_files = self.file_table()
         self.local_files.itemDoubleClicked.connect(self.open_local_folder)
-        local.addWidget(self.local_files)
+        self.local_files.itemSelectionChanged.connect(self.update_open_file)
+        local.addWidget(self.local_files, 1)
+
         remote = QVBoxLayout()
-        remote.addWidget(label("REMOTE HOST", "eyebrow"))
+        remote.setSpacing(8)
+        remote_header = QHBoxLayout()
+        remote_header.addWidget(label("Remote host", "section"), 1)
+        remote_header.addWidget(button("New folder", self.remote_mkdir, glyph="new_folder"))
+        remote.addLayout(remote_header)
         remote_bar = QHBoxLayout()
-        remote_bar.addWidget(button("Parent folder", self.remote_parent))
-        remote_bar.addWidget(button("New folder", self.remote_mkdir))
+        self.remote_back_button = button("Back", self.remote_back, glyph="back")
+        self.remote_back_button.setAccessibleName("Back to previous remote folder")
+        self.remote_back_button.setEnabled(False)
+        remote_bar.addWidget(self.remote_back_button)
+        self.remote_location = QLineEdit(".")
+        self.remote_location.setAccessibleName("Remote folder")
+        self.remote_location.returnPressed.connect(self.list_remote)
+        remote_bar.addWidget(self.remote_location, 1)
+        parent = button("Up", self.remote_parent, glyph="up")
+        parent.setToolTip("Go to the parent folder")
+        remote_bar.addWidget(parent)
         remote.addLayout(remote_bar)
-        self.remote_files = table(["NAME", "SIZE", "MODIFIED"])
-        self.remote_files.setSortingEnabled(True)
-        self.remote_files.sortByColumn(0, Qt.AscendingOrder)
-        self.remote_files.horizontalHeader().setToolTip("Click a heading to sort. Modified dates use your local time.")
+        self.remote_files = self.file_table()
         self.remote_files.itemDoubleClicked.connect(self.open_remote_folder)
-        remote.addWidget(self.remote_files)
+        remote.addWidget(self.remote_files, 1)
         panes.addLayout(local, 1)
         panes.addLayout(remote, 1)
         layout.addLayout(panes, 1)
         actions = QHBoxLayout()
-        actions.addWidget(button("Upload selected →", self.upload_file, True))
-        actions.addWidget(button("← Download selected", self.download_file))
+        actions.addWidget(button("Upload", self.upload_file, glyph="upload"))
+        actions.addWidget(button("Download", self.download_file, True, glyph="download"))
         self.cancel_transfer_button = button("Cancel", self.cancel_transfer)
         self.cancel_transfer_button.setEnabled(False)
         actions.addWidget(self.cancel_transfer_button)
+        self.file_queue = TransferQueue(self)
+        actions.addWidget(self.file_queue.toggle)
         self.transfer_status = label("Choose a saved host to browse its files.", "muted")
+        self.transfer_status.setWordWrap(True)
+        self.transfer_status.setTextFormat(Qt.PlainText)
         actions.addWidget(self.transfer_status, 1)
         layout.addLayout(actions)
         self.transfer_progress = QProgressBar()
+        self.transfer_progress.setTextVisible(False)
+        self.transfer_progress.setFixedHeight(8)
         self.transfer_progress.hide()
         layout.addWidget(self.transfer_progress)
+        layout.addWidget(self.file_queue)
         self.transfer_hosts.currentIndexChanged.connect(self.reset_remote)
         self.list_local()
+
+    @staticmethod
+    def file_table():
+        files = table(["NAME", "SIZE", "MODIFIED"])
+        files.setItemDelegateForColumn(0, FileDelegate(files))
+        files.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        files.setSortingEnabled(True)
+        files.sortByColumn(0, Qt.AscendingOrder)
+        header = files.horizontalHeader()
+        header.setToolTip("Click a heading to sort. Modified dates use your local time.")
+        for index, width in ((1, 96), (2, 118)):
+            header.setSectionResizeMode(index, QHeaderView.Interactive)
+            header.resizeSection(index, width)
+        files.verticalHeader().setDefaultSectionSize(files.fontMetrics().height() * 2 + 16)
+        return files
 
     def reset_remote(self, *_):
         self.remote_files.setRowCount(0)
         self.remote_location.setText(".")
+        self.remote_path = "."
         self.remote_host_id = None
+        self.remote_history = []
+        self.remote_back_button.setEnabled(False)
+        if not self.jobs:
+            self.transfer_status.setText("Choose a saved host to browse its files.")
 
     def choose_local(self):
         path = QFileDialog.getExistingDirectory(self, "Local folder", self.local_path.text())
         if path:
-            self.local_path.setText(path)
-            self.list_local()
+            self.visit_local(path)
 
     def list_local(self):
+        self.visit_local(self.local_path.text())
+
+    def local_back(self):
+        if self.local_history:
+            self.visit_local(self.local_history[-1], back=True)
+
+    def visit_local(self, path, *, back=False, select=None):
         try:
-            folder = Path(self.local_path.text()).expanduser().resolve()
+            folder = Path(path).expanduser().resolve()
             entries = [dict(name="..", is_dir=True, size=0, modified=None,
                             data=str(folder.parent), parent=True)]
             for entry in sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold())):
-                if entry.name.startswith("."):
+                if entry.name.startswith(".") and entry.name != select:
                     continue
-                metadata = entry.stat()
+                try:
+                    metadata = entry.stat()
+                except FileNotFoundError:
+                    # Broken links or files removed during the scan.
+                    continue
                 entries.append(dict(name=entry.name, is_dir=entry.is_dir(),
                                     size=metadata.st_size, modified=metadata.st_mtime, data=str(entry)))
-            self.populate_file_table(self.local_files, entries)
-        except OSError as exc:
-            self.transfer_status.setText(str(exc)) if hasattr(self, "transfer_status") else None
+        except (OSError, RuntimeError, ValueError) as exc:
+            if self.local_folder is not None:
+                self.local_path.setText(str(self.local_folder))
+            self.transfer_status.setText(str(exc))
+            return
 
-    def populate_file_table(self, widget, entries):
-        selected = selected_data(widget)
+        if back:
+            self.local_history.pop()
+        elif self.local_folder is not None and folder != self.local_folder:
+            self.local_history.append(self.local_folder)
+        self.local_folder = folder
+        self.local_back_button.setEnabled(bool(self.local_history))
+        self.local_path.setText(str(folder))
+        self.populate_file_table(self.local_files, entries, select=str(folder / select) if select else None)
+
+    def populate_file_table(self, widget, entries, *, select=None):
+        selected = selected_data(widget) if select is None else select
         selected_name = selected.get("name") if isinstance(selected, dict) else selected
         widget.setSortingEnabled(False)
         widget.setRowCount(0)
@@ -1223,23 +1454,57 @@ class MainWindow(QMainWindow):
             name = TransferFileItem(entry["name"], (not entry["is_dir"], entry["name"].casefold()), parent=parent)
             data = entry.get("data", entry)
             name.setData(Qt.UserRole, data)
-            size = TransferFileItem("Folder" if entry["is_dir"] else f"{entry.get('size', 0):,} B",
+            name.setData(Qt.UserRole + 1, "up" if parent else "folder" if entry["is_dir"] else "file")
+            size = TransferFileItem("Folder" if entry["is_dir"] else format_size(entry.get("size", 0)),
                                     entry.get("size", 0), parent=parent)
-            date = TransferFileItem(formatted, modified or 0, parent=parent, unknown=formatted == "Unknown")
+            stamp = "\n".join(formatted.rsplit(" ", 1))
+            date = TransferFileItem(stamp, modified or 0, parent=parent, unknown=formatted == "Unknown")
             for column, item in enumerate((name, size, date)):
+                tooltip = formatted if item is date else item.text()
+                if item is size and not entry["is_dir"]:
+                    tooltip = f"{entry.get('size', 0):,} bytes"
+                item.setToolTip(f"<qt>{escape(tooltip)}</qt>")
                 widget.setItem(row, column, item)
             item_name = data.get("name") if isinstance(data, dict) else data
             if item_name == selected_name:
                 selected_item = name
         widget.setSortingEnabled(True)
         if selected_item is not None:
-            widget.setCurrentItem(selected_item)
+            # Completion may arrive while a selection modifier is still held.
+            widget.setCurrentItem(selected_item, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+            widget.scrollToItem(selected_item)
 
     def open_local_folder(self, _):
         path = selected_data(self.local_files)
         if path and Path(path).is_dir():
-            self.local_path.setText(path)
-            self.list_local()
+            self.visit_local(path)
+
+    def selected_local_file(self):
+        rows = self.local_files.selectionModel().selectedRows()
+        if len(rows) == 1:
+            path = rows[0].data(Qt.UserRole)
+            if path and Path(path).is_file():
+                return path
+        return None
+
+    def update_open_file(self):
+        enabled = bool(self.selected_local_file())
+        self.open_file_button.setEnabled(enabled)
+        self.reveal_button.setEnabled(enabled)
+
+    def open_local_file(self):
+        path = self.selected_local_file()
+        if not path:
+            self.update_open_file()
+            self.transfer_status.setText("Select an available local file to open.")
+        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            self.transfer_status.setText("Could not open this file. Check its default application.")
+
+    def reveal_local_file(self):
+        path = self.selected_local_file()
+        if not path or not reveal_file(path):
+            self.update_open_file()
+            self.transfer_status.setText("Could not show this file in its folder.")
 
     def transfer_host(self):
         host_id = self.transfer_hosts.currentData()
@@ -1271,6 +1536,7 @@ class MainWindow(QMainWindow):
         self.jobs.append(job)
         self.transfer_status.setText(description)
         self.transfer_cancelled = False
+        self.remote_back_button.setEnabled(False)
         self.cancel_transfer_button.setEnabled(True)
         self.transfer_progress.setRange(0, 0)
         self.transfer_progress.show()
@@ -1286,9 +1552,19 @@ class MainWindow(QMainWindow):
             self.jobs.remove(job)
             job.deleteLater()
             if self.transfer_cancelled:
-                self.transfer_status.setText("File operation cancelled.")
+                if self.file_queue.active:
+                    self.file_queue.finish("Cancelled")
+                else:
+                    self.transfer_status.setText("File operation cancelled.")
             elif errors:
-                self.transfer_error(host, errors[0])
+                if self.file_queue.active:
+                    if isinstance(errors[0], (UnknownHostKey, ChangedHostKey)):
+                        self.file_queue.cancel_all()
+                        self.transfer_cancelled = False
+                        self.transfer_error(host, errors[0])
+                    self.file_queue.finish("Failed", str(errors[0]))
+                else:
+                    self.transfer_error(host, errors[0])
             elif result:
                 completed(result[0])
         job.finished.connect(finished)
@@ -1303,9 +1579,11 @@ class MainWindow(QMainWindow):
 
     def transfer_finished(self):
         self.active_transfer_client = None
+        self.remote_back_button.setEnabled(bool(self.remote_history))
         self.cancel_transfer_button.setEnabled(False)
 
     def update_transfer_progress(self, transferred, total):
+        self.file_queue.progress(transferred, total)
         if total > 0:
             self.transfer_progress.setRange(0, 100)
             self.transfer_progress.setValue(int(transferred * 100 / total))
@@ -1325,13 +1603,36 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "File transfer", str(exc))
 
     def list_remote(self):
-        path = self.remote_location.text().strip() or "."
-        host = self.transfer_host()
-        host_id = host.id if host else None
+        self.visit_remote(self.remote_location.text().strip() or ".")
+
+    def remote_back(self):
+        if self.remote_history:
+            self.visit_remote(self.remote_history[-1], back=True)
+
+    def visit_remote(self, path, *, back=False):
+        if self.jobs:
+            self.transfer_status.setText("A transfer operation is already running.")
+            return
+        host_id = self.transfer_hosts.currentData()
+        # Keep the address and rows together if a listing fails or is cancelled.
+        if self.remote_host_id is not None:
+            self.remote_location.setText(self.remote_path)
+        location = self.remote_location.text()
+        history = self.remote_history
         def completed(entries):
-            if host_id != self.transfer_hosts.currentData():
+            # A host refresh or switching away and back starts a new history.
+            if history is not self.remote_history or self.remote_location.text() != location:
+                self.transfer_status.setText("The destination changed. Refresh to browse it.")
                 return
+            if back:
+                history.pop()
+            elif self.remote_host_id is not None and path != self.remote_path:
+                history.append(self.remote_path)
+            if path != self.remote_path:
+                self.remote_files.setCurrentItem(None)
             self.remote_path, self.remote_host_id = path, host_id
+            self.remote_location.setText(path)
+            self.remote_back_button.setEnabled(bool(history))
             self.populate_file_table(self.remote_files, entries)
             self.transfer_status.setText(f"{len(entries)} items • {path}")
         self.run_transfer(lambda client, _: client.listdir(path), completed, "Reading remote folder…")
@@ -1339,12 +1640,10 @@ class MainWindow(QMainWindow):
     def open_remote_folder(self, _):
         entry = selected_data(self.remote_files)
         if entry and entry["is_dir"]:
-            self.remote_location.setText(posixpath.join(self.remote_path, entry["name"]))
-            self.list_remote()
+            self.visit_remote(posixpath.join(self.remote_path, entry["name"]))
 
     def remote_parent(self):
-        self.remote_location.setText(posixpath.normpath(posixpath.join(self.remote_location.text(), "..")))
-        self.list_remote()
+        self.visit_remote(posixpath.normpath(posixpath.join(self.remote_path, "..")))
 
     def remote_mkdir(self):
         name, ok = QInputDialog.getText(self, "New remote folder", "Folder name:")
@@ -1353,64 +1652,59 @@ class MainWindow(QMainWindow):
             self.run_transfer(lambda client, _: client.mkdir(path), lambda _: self.transfer_status.setText("Folder created. Refresh to view it."), "Creating folder…")
 
     def upload_file(self):
-        local = selected_data(self.local_files)
-        if not local or not Path(local).is_file():
-            self.transfer_status.setText("Select a local file to upload.")
-            return
-        destination = self.remote_location.text().strip() or "."
-        remote = posixpath.join(destination, Path(local).name)
-        host_id = self.transfer_hosts.currentData()
+        self.enqueue_files(True)
+
+    def download_file(self):
+        self.enqueue_files(False)
+
+    def enqueue_files(self, upload):
         host = self.transfer_host()
+        if not host or self.demo:
+            self.transfer_status.setText("Select a real saved host first.")
+            return
+        if self.jobs and not self.file_queue.active:
+            self.transfer_status.setText("Wait for the current operation to finish.")
+            return
         try:
-            host_snapshot = self.workspace.resolve_host(host).to_dict() if host else None
+            host = self.workspace.resolve_host(host)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot start file operation", str(exc))
             return
-        def checked(existing):
-            def same_destination():
-                current_host = self.transfer_host()
-                try:
-                    current_snapshot = self.workspace.resolve_host(current_host).to_dict() if current_host else None
-                except ValueError:
-                    return False
-                return (host_id == self.transfer_hosts.currentData() and current_snapshot == host_snapshot
-                        and destination == (self.remote_location.text().strip() or "."))
-            if not same_destination():
-                self.transfer_status.setText("The destination changed. Select Upload again.")
-                return
-            if existing and (existing["is_dir"] or existing.get("is_link")):
-                self.transfer_status.setText("A remote folder or symbolic link already has this name. Choose a different file name.")
-                return
-            if existing and QMessageBox.question(
-                    self, "Replace remote file?", f"A file already exists at {remote}. Replace it with {Path(local).name}?",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                self.transfer_status.setText("Upload cancelled. The remote file was not changed.")
-                return
-            if not same_destination():
-                self.transfer_status.setText("The destination changed. Select Upload again.")
-                return
-            self.run_transfer(lambda client, progress: client.upload(local, remote, progress, overwrite=existing is not None),
-                              lambda _: self.transfer_status.setText("Upload complete. Refresh to view remote changes."), "Uploading…")
-        self.run_transfer(lambda client, _: client.remote_entry(remote), checked, "Checking upload destination…")
-
-    def download_file(self):
-        entry = selected_data(self.remote_files)
-        if not entry or entry["is_dir"]:
-            self.transfer_status.setText("Select a remote file to download.")
+        table = self.local_files if upload else self.remote_files
+        rows = sorted(table.selectionModel().selectedRows(), key=lambda index: index.row())
+        files = [index.data(Qt.UserRole) for index in rows]
+        destination = self.remote_location.text().strip() or "."
+        if not files or any(not Path(value).is_file() if upload else value["is_dir"] for value in files):
+            self.transfer_status.setText("Select files only. Folders cannot be queued.")
             return
-        if self.remote_host_id != self.transfer_hosts.currentData():
-            self.transfer_status.setText("Refresh this host before downloading.")
-            return
-        path, _ = QFileDialog.getSaveFileName(self, "Download file", str(Path(self.local_path.text()) / entry["name"]))
-        if path:
-            remote = posixpath.join(self.remote_path, entry["name"])
-            def completed(_):
-                self.transfer_status.setText("Download complete.")
-                self.list_local()
-            self.run_transfer(lambda client, progress: client.download(remote, path, progress), completed, "Downloading…")
+        if upload:
+            items = [Transfer(host, destination, Path(path), posixpath.join(destination, Path(path).name), True)
+                     for path in files]
+        else:
+            if self.remote_host_id != host.id or self.remote_path != destination:
+                self.transfer_status.setText("Refresh this host before downloading.")
+                return
+            folder = self.local_folder or Path.home()
+            names = [entry["name"] for entry in files]
+            if any(not name or name in (".", "..") or "/" in name or "\\" in name or ":" in name
+                   or chr(0) in name or (sys.platform == "win32" and
+                       (Path(name).is_reserved() or name.endswith((" ", ".")))) for name in names):
+                self.transfer_status.setText("A remote name is unsafe for this computer.")
+                return
+            single = len(names) == 1
+            if single:
+                path, _ = QFileDialog.getSaveFileName(self, "Download file", str(folder / names[0]))
+            else:
+                path = QFileDialog.getExistingDirectory(self, "Download files to folder", str(folder))
+            if not path:
+                return
+            items = [Transfer(host, destination, Path(path) if single else Path(path) / name,
+                              posixpath.join(destination, name), False, single and not self.file_queue.active)
+                     for name in names]
+        self.file_queue.add(items)
 
     def make_tftp_page(self):
-        layout = self.page("NETWORK UTILITIES", "A file host for the job.", "Start a read-only TFTP host for device configuration and firmware downloads.")
+        layout = self.page("TFTP host", "Serve configuration and firmware files from a read-only folder.")
         panel = QFrame()
         panel.setObjectName("panel")
         form = QFormLayout(panel)
@@ -1422,7 +1716,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout(root_row)
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.tftp_root)
-        row.addWidget(button("Browse", self.choose_tftp_root))
+        row.addWidget(button("Browse", self.choose_tftp_root, glyph="folder"))
         self.tftp_address = QLineEdit("127.0.0.1")
         self.tftp_port = QSpinBox()
         self.tftp_port.setRange(1, 65535)
@@ -1482,7 +1776,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export failed", str(exc))
 
     def closeEvent(self, event: QCloseEvent):
-        if self.jobs:
+        if self.jobs or self.file_queue.active:
             QMessageBox.information(self, "Transfer in progress", "Wait for the current file operation to finish before closing the workspace.")
             event.ignore()
             return
@@ -1502,6 +1796,7 @@ class MainWindow(QMainWindow):
             self.workspace.settings["last_page"] = self.pages.currentIndex()
             self.workspace.save()
             self.record_view.cancel_operation()
+            self.cancel_archive_search()
             self.store.close()
             self.runtime_dir.cleanup()
         except Exception as exc:
@@ -1548,7 +1843,8 @@ def main(argv=None):
     app.setApplicationName("PiNT Terminal")
     app.setOrganizationName("PiNT")
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "pint-terminal.png")))
-    apply_theme(app)
+    settings = None if args.demo else QSettings()
+    apply_theme(app, saved_theme(settings) if settings else DEFAULT_THEME)
     demo_dir = None
     if args.demo:
         demo_dir = tempfile.TemporaryDirectory(prefix="pint-demo-")
@@ -1559,7 +1855,7 @@ def main(argv=None):
             return 0
         workspace = welcome.workspace
     try:
-        window = MainWindow(workspace, demo=args.demo)
+        window = MainWindow(workspace, demo=args.demo, settings=settings)
     except Exception as exc:
         QMessageBox.critical(None, "Cannot open PiNT Terminal", str(exc))
         if demo_dir:

@@ -1,4 +1,4 @@
-"""Upload approval and file-browser sorting regressions."""
+"""File browser, local desktop integration and transfer regressions."""
 
 import os
 from pathlib import Path
@@ -9,10 +9,11 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import Qt, QItemSelectionModel
+from PySide6.QtGui import QCloseEvent, QDesktopServices
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
+from pint_terminal import transfer_ui
 from pint_terminal.app import MainWindow, selected_data
 from pint_terminal.models import Host
 from pint_terminal.vault import Workspace
@@ -49,6 +50,174 @@ def wait_for(app, condition):
             return
         time.sleep(0.005)
     assert condition(), "File operation did not finish"
+
+
+def test_local_back_visits_listed_folders_only(transfer_window, monkeypatch):
+    window, _app, local, _warnings = transfer_window
+    first, second = local.parent / "first", local.parent / "second"
+    first.mkdir()
+    second.mkdir()
+    window.list_local()
+    assert not window.local_back_button.isEnabled()
+    folder = window.local_files.findItems(first.name, Qt.MatchExactly)[0]
+    window.local_files.setCurrentItem(folder)
+    assert not window.open_file_button.isEnabled()
+    window.local_files.itemDoubleClicked.emit(folder)
+    assert window.local_folder == first
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(second))
+    window.choose_local()
+    window.list_local()
+    window.local_path.setText(str(second / "missing"))
+    window.list_local()
+    assert window.local_path.text() == str(second)
+    window.local_back_button.click()
+    assert window.local_folder == first
+    window.local_back_button.click()
+    assert window.local_folder == local.parent
+    assert not window.local_back_button.isEnabled()
+
+
+def test_remote_back_is_distinct_from_up_and_only_commits_on_success(transfer_window, monkeypatch):
+    window, _app, _local, _warnings = transfer_window
+    requests = []
+    def request(operation, completed, _description):
+        path = operation(SimpleNamespace(listdir=lambda p: p), None)
+        requests.append((path, completed))
+    monkeypatch.setattr(window, "run_transfer", request)
+    window.remote_location.setText("/config")
+    window.list_remote()
+    requests[-1][1]([dict(name="logs", is_dir=True)])
+    assert not window.remote_back_button.isEnabled()
+    window.remote_files.setCurrentCell(0, 0)
+    window.remote_files.itemDoubleClicked.emit(window.remote_files.currentItem())
+    assert requests[-1][0] == "/config/logs"
+    requests[-1][1]([])
+    window.remote_parent()
+    assert requests[-1][0] == "/config"
+    requests[-1][1]([])
+    window.list_remote()
+    requests[-1][1]([])
+    window.remote_back_button.click()
+    # A failed listing never calls completed. Back must still retry the same folder.
+    assert window.remote_location.text() == "/config"
+    window.remote_back_button.click()
+    assert [req[0] for req in requests[-2:]] == ["/config/logs"] * 2
+    requests[-1][1]([])
+    assert window.remote_location.text() == "/config/logs"
+    window.remote_back_button.click()
+    assert requests[-1][0] == "/config"
+    requests[-1][1]([])
+    assert not window.remote_back_button.isEnabled()
+
+
+def test_late_listing_cannot_restore_previous_host_or_replace_typed_location(transfer_window, monkeypatch):
+    window, _app, _local, _warnings = transfer_window
+    callbacks = []
+    monkeypatch.setattr(window, "run_transfer", lambda _op, done, _text: callbacks.append(done))
+    window.list_remote()
+    callbacks[-1]([])
+    window.remote_location.setText("/other")
+    window.list_remote()
+    callbacks[-1]([])
+    assert window.remote_back_button.isEnabled()
+    window.remote_back_button.click()
+    window.transfer_hosts.addItem("Other", "other")
+    window.transfer_hosts.setCurrentIndex(1)
+    window.transfer_hosts.setCurrentIndex(0)
+    stale_entries = [dict(name="old.cfg", is_dir=False)]
+    callbacks[-1](stale_entries)
+    assert not window.remote_back_button.isEnabled()
+    assert window.remote_host_id is None
+    assert window.remote_files.rowCount() == 0
+    window.list_remote()
+    window.remote_location.setText("/new")
+    callbacks[-1](stale_entries)
+    assert window.remote_location.text() == "/new"
+    assert window.remote_files.rowCount() == 0
+
+
+@pytest.mark.parametrize("protocol,name", [("ftp", "café #1 %20.cfg"), ("sftp", ".saved.cfg")])
+def test_download_selects_actual_saved_file_open_requires_explicit_click(
+        transfer_window, monkeypatch, protocol, name):
+    window, app, local, warnings = transfer_window
+    target = local.parent / "another folder" / name
+    target.parent.mkdir()
+    window.workspace.hosts[0].protocol = protocol
+    window.refresh_hosts()
+    opened = []
+    class Client:
+        def __init__(self, host, _path):
+            assert host.protocol == protocol
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            pass
+        def listdir(self, _path):
+            return [dict(name="settings.cfg", is_dir=False)]
+        def download(self, remote, path, _progress):
+            assert remote == "./settings.cfg"
+            Path(path).write_bytes(b"synthetic")
+    monkeypatch.setattr("pint_terminal.app.TransferClient", Client)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(target), ""))
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
+    window.list_remote()
+    wait_for(app, lambda: not window.jobs)
+    window.remote_files.setCurrentCell(0, 0)
+    window.download_file()
+    wait_for(app, lambda: not window.jobs)
+    assert not warnings
+    assert selected_data(window.local_files) == str(target)
+    assert window.open_file_button.isEnabled()
+    window.local_files.itemDoubleClicked.emit(window.local_files.currentItem())
+    assert not opened
+    window.open_file_button.click()
+    assert len(opened) == 1 and opened[0].isLocalFile()
+    assert Path(opened[0].toLocalFile()) == target
+    target.unlink()
+    window.open_file_button.click()
+    assert len(opened) == 1
+    assert not window.open_file_button.isEnabled()
+    window.local_back_button.click()
+    assert window.local_folder == local.parent
+
+
+def test_open_failure_reported_and_clear_selection_disables_open(transfer_window, monkeypatch):
+    window, _app, _local, _warnings = transfer_window
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda _url: False)
+    window.open_file_button.click()
+    assert "Could not open" in window.transfer_status.text()
+    window.local_files.clearSelection()
+    assert not window.open_file_button.isEnabled()
+
+
+@pytest.mark.parametrize("platform,program,flag", [
+    ("darwin", "/usr/bin/open", "-R"),
+    ("win32", r"C:\Windows\explorer.exe", "/select,"),
+])
+def test_reveal_file_uses_separate_literal_arguments(transfer_window, monkeypatch, platform, program, flag):
+    window, app, local, _warnings = transfer_window
+    target = local.parent / "a #1 & b.cfg"
+    target.write_bytes(b"synthetic")
+    window.list_local()
+    window.show_page(3)
+    window.show()
+    app.processEvents()
+    item = window.local_files.findItems(target.name, Qt.MatchExactly)[0]
+    window.local_files.scrollToItem(item)
+    calls = []
+    def dispatch(binary, args):
+        calls.append((binary, args))
+        return True, 1
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setattr(transfer_ui, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(transfer_ui, "QProcess", SimpleNamespace(startDetached=dispatch))
+    # Extended selection must contain exactly one file for Reveal.
+    window.local_files.setCurrentCell(item.row(), 0, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+    assert window.reveal_button.isEnabled()
+    window.reveal_button.click()
+    path = str(target) if platform == "darwin" else target.as_posix().replace("/", "\\")
+    assert calls == [(program, [flag, path])]
+    assert selected_data(window.local_files) == str(target)
 
 
 @pytest.mark.parametrize("existing,answer,expected_uploads,expected_questions", [
@@ -195,3 +364,91 @@ def test_pending_completion_blocks_new_operation_and_workspace_close(transfer_wi
         assert not window.store._closed
     finally:
         window.jobs.clear()
+
+
+def select_files(table, *names):
+    table.clearSelection()
+    for name in names:
+        item = table.findItems(name, Qt.MatchExactly)[0]
+        table.selectionModel().select(table.indexFromItem(item), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+
+
+def test_batch_upload_progress_failure_retry_and_cancel_waiting(transfer_window, monkeypatch):
+    window, app, local, warnings = transfer_window
+    for name in ("a.cfg", "b.cfg"):
+        (local.parent / name).write_bytes(b"demo")
+    window.list_local()
+    select_files(window.local_files, "a.cfg", "b.cfg", local.name)
+    queue = window.file_queue
+    calls, release = [], threading.Event()
+    class Client:
+        def __init__(self, *_): pass
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def remote_entry(self, remote): return None
+        def upload(self, path, remote, progress, *, overwrite):
+            calls.append(remote)
+            assert not overwrite
+            if len(calls) == 1:
+                progress(2, 4)
+                assert release.wait(5)
+                raise OSError("Connection lost")
+    monkeypatch.setattr("pint_terminal.app.TransferClient", Client)
+    window.upload_file()
+    try:
+        wait_for(app, lambda: "50%" in queue.table.item(0, 3).text())
+        queue.table.selectRow(2)
+        queue.cancel.click()
+    finally:
+        release.set()
+    wait_for(app, lambda: not window.jobs)
+    assert [item.state for item in queue.entries] == ["Failed", "Complete", "Cancelled"]
+    queue.table.selectRow(0)
+    queue.retry.click()
+    wait_for(app, lambda: not window.jobs)
+    assert calls == ["./a.cfg", "./b.cfg", "./a.cfg"]
+    assert queue.entries[0].state == "Complete"
+    queue.clear.click()
+    assert not queue.entries and not warnings
+
+
+@pytest.mark.parametrize("protocol", ["ftp", "sftp"])
+def test_batch_download_checks_names_collisions_and_retry(transfer_window, monkeypatch, protocol):
+    window, app, local, warnings = transfer_window
+    window.workspace.hosts[0].protocol = protocol
+    window.refresh_hosts()
+    target = local.parent / "chosen"
+    target.mkdir()
+    (target / "a.cfg").write_text("old")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(target))
+    questions = []
+    def answer(*args):
+        questions.append(args[-1])
+        return QMessageBox.No if len(questions) == 1 else QMessageBox.Yes
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    calls = []
+    class Client:
+        def __init__(self, *_): pass
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def download(self, name, path, progress, *, overwrite=True):
+            calls.append((name, overwrite))
+            Path(path).write_text("new")
+    monkeypatch.setattr("pint_terminal.app.TransferClient", Client)
+    window.remote_host_id = window.transfer_hosts.currentData()
+    window.populate_file_table(window.remote_files, [dict(name=n, is_dir=False) for n in ("a.cfg", "b.cfg", "../other")])
+    select_files(window.remote_files, "../other", "b.cfg")
+    window.download_file()
+    assert not window.jobs and not calls
+    select_files(window.remote_files, "a.cfg", "b.cfg")
+    window.download_file()
+    wait_for(app, lambda: not window.jobs)
+    assert (target / "a.cfg").read_text() == "old"
+    assert selected_data(window.local_files) == str(target / "b.cfg")
+    queue = window.file_queue
+    queue.table.selectRow(0)
+    queue.retry.click()
+    wait_for(app, lambda: not window.jobs)
+    assert calls == [("./b.cfg", False), ("./a.cfg", True)]
+    assert questions == [QMessageBox.No, QMessageBox.No]
+    assert not warnings

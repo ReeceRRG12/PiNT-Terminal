@@ -1,5 +1,17 @@
 # Platform acceptance
 
+## 0.5.0 transfer queue and archive search
+
+On 15 December 2026 the expanded macOS source suite passed **230 tests and 7 subtests in 54.11 seconds**. The preceding full recheck also passed. Coverage includes multi-selection, per-file progress, cancellation and retry, approval on collisions, atomic no-replace downloads over loopback FTP and SFTP, and cancellable search across encrypted recordings with edited text, Unicode and navigation beyond the first page. The native 1100×720 Mac check used simulated queue progress and synthetic encrypted recordings. The stable release notes link the Windows and cross-platform verification runs for the published commit.
+
+## 0.5.0 local source checks
+
+On 15 December 2026 the macOS Apple Silicon suite passed **225 tests and 7 subtests in 50.31 seconds** on macOS 27.2.1 with Python 3.14.4. Native Cocoa checks at 1100×720 covered all five views, four live schemes, reduced motion, saved appearance, terminal selection and the group and device forms. Tests also cover interruption of the sidebar animation, long vault fields, ANSI and explicit terminal colours, local and remote history, cancelled or stale navigation, Save As selection and explicit file opening.
+
+Normal synthetic FTP and SFTP downloads appeared in Finder. A separate affected file had the macOS hidden flag. When a staged file was deliberately given that flag, renaming it preserved the flag. New loopback tests inject this condition for FTP, legacy FTP and SFTP, verifying that PiNT clears only the hidden flag on normal downloads. The initiating cause of the intermittent flag remains unconfirmed. Dot-prefixed names retain their intended behaviour. Long destination names and preservation of previous complete files on failure were checked.
+
+Show in Finder was exercised on macOS. Tests intercepted default-application launches and the Windows Explorer command. The Windows release workflow repeats the native checks at 125% scaling and verifies the standalone EXE on all five pages. See the [0.5.0 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.5.0) for the platform build results and limitations. The source uses the existing runtime, workspace and recording formats.
+
 ## 0.4.0 controls, transfers and release verification
 
 On 2 December 2026, the full macOS source suite passed **208 tests and 7 subtests in 34.87 seconds** using the existing Python 3.14.4 environment. Checks cover whole-buffer terminal selection, keyboard isolation and platform modifier mappings, Unicode search highlights, next/previous wrapping, recording search beyond the visible page, edited control sequences across page boundaries, full readable recording copy and cancellation of superseded operations. This final suite includes the shortcut-hint and position-label changes and the queued-completion guard which keeps the workspace open and blocks another operation until transfer callbacks have been delivered.

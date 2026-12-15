@@ -468,15 +468,15 @@ def test_details_identify_credential_source_without_showing_password(window, ui_
     host.inherit_credentials = True
     window.refresh_hosts()
     window.host_tree.setCurrentItem(device_item(window, host))
-    assert "group-user" in window.detail_body.text()
-    assert "group" in window.detail_body.text().casefold()
-    assert "never-display-this-secret" not in window.detail_body.text()
+    assert "group-user" in window.detail_body.toPlainText()
+    assert "group" in window.detail_body.toPlainText().casefold()
+    assert "never-display-this-secret" not in window.detail_body.toPlainText()
     host.inherit_credentials = False
     host.username = "custom-user"
     window.update_details()
-    assert "custom-user" in window.detail_body.text()
-    assert "custom" in window.detail_body.text().casefold()
-    assert "private-password" not in window.detail_body.text()
+    assert "custom-user" in window.detail_body.toPlainText()
+    assert "custom" in window.detail_body.toPlainText().casefold()
+    assert "private-password" not in window.detail_body.toPlainText()
 
 
 def test_terminal_credentials_are_snapshotted_per_tab_without_mutating_profile(window, ui_workspace, monkeypatch):

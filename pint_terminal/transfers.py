@@ -7,6 +7,7 @@ import os
 import posixpath
 import socket
 import stat
+import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -270,36 +271,45 @@ class TransferClient:
                     if progress:
                         progress(done, total)
 
-    def download(self, remote, local, progress=None):
-        # A failed transfer must not destroy a previous complete local file.
+    def download(self, remote, local, progress=None, *, overwrite=True):
         local = Path(local)
-        fd, partial = tempfile.mkstemp(prefix=f".{local.name}.", suffix=".part", dir=local.parent)
-        os.close(fd)
-        try:
-            if self._ftp:
-                self._ftp.voidcmd("TYPE I")
-                try:
-                    total = self._ftp.size(remote) or 0
-                except ftplib.error_perm:
-                    total = 0
-                done = 0
-                with open(partial, "wb") as file:
-                    def receive(block):
-                        nonlocal done
-                        file.write(block)
-                        done += len(block)
-                        if progress:
-                            progress(done, total)
-                    self._ftp.retrbinary(f"RETR {remote}", receive, blocksize=65536)
-            else:
-                # Own the local handle here. AsyncSSH get() can skip closing its
-                # destination when remote source cleanup raises after an abort.
-                with open(partial, "wb") as file:
+        # A private staging folder keeps the partial out of view while giving
+        # Finder a non-dot filename, even for destinations at the name limit.
+        with tempfile.TemporaryDirectory(dir=local.parent, prefix=".pint-") as staging:
+            # Own and close the handle even if AsyncSSH aborts a remote read.
+            with tempfile.NamedTemporaryFile(dir=staging, suffix=".part", delete=False) as file:
+                if self._ftp:
+                    self._download_ftp(remote, file, progress)
+                else:
                     self._run(self._download_sftp(remote, file, progress))
-            os.replace(partial, local)
-        finally:
-            if os.path.exists(partial):
-                os.unlink(partial)
+            # Finder honours UF_HIDDEN even after the file takes a normal name.
+            # Only change our private staging file, before committing it.
+            if sys.platform == "darwin" and not local.name.startswith("."):
+                flags = os.lstat(file.name).st_flags
+                if flags & stat.UF_HIDDEN:
+                    os.chflags(file.name, flags & ~stat.UF_HIDDEN, follow_symlinks=False)
+            if overwrite:
+                os.replace(file.name, local)
+            else:
+                # Commit without replacing a file that arrived during a batch.
+                os.link(file.name, local)
+
+    def _download_ftp(self, remote, destination, progress):
+        self._ftp.voidcmd("TYPE I")
+        try:
+            total = self._ftp.size(remote) or 0
+        except ftplib.error_perm:
+            total = 0
+        done = 0
+
+        def receive(block):
+            nonlocal done
+            destination.write(block)
+            done += len(block)
+            if progress:
+                progress(done, total)
+
+        self._ftp.retrbinary(f"RETR {remote}", receive, blocksize=65536)
 
     async def _download_sftp(self, remote, destination, progress):
         async with self._sftp.open(remote, "rb") as source:

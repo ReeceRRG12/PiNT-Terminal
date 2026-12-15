@@ -202,7 +202,7 @@ def native_v040(window, app, folder):
             window.local_files.setCurrentCell(row, 0)
             break
     assert selected_data(window.local_files) == str(newer)
-    original_run = window.run_transfer
+    original_run, original_demo = window.run_transfer, window.demo
     state = {"existing": None, "uploads": []}
 
     class SyntheticTransfer:
@@ -217,6 +217,7 @@ def native_v040(window, app, folder):
     client = SyntheticTransfer()
     window.run_transfer = lambda operation, completed, _description: completed(operation(client, lambda *_: None))
     try:
+        window.demo = False  # Only the synthetic adapter above can receive transfers.
         for existing, answer, expected_uploads, expected_prompts in (
                 (None, QMessageBox.No, [False], 0),
                 ({"name": newer.name, "is_dir": False}, QMessageBox.No, [], 1),
@@ -253,8 +254,100 @@ def native_v040(window, app, folder):
             assert len(prompts) == expected_prompts, prompts
             assert state["uploads"] == expected_uploads, state["uploads"]
     finally:
+        window.demo = original_demo
         window.run_transfer = original_run
     print("Native v0.4 terminal/recording shortcuts, full recording copy, date sorting and upload approval passed", flush=True)
+
+
+def native_v050(window, app, folder):
+    """Check the new shell and controls without an external host or file handler."""
+    from PySide6.QtCore import QItemSelectionModel, QTimer, Qt
+    from PySide6.QtTest import QTest
+    from pint_terminal.appearance import SettingsDialog
+    from pint_terminal.theme import THEMES, current_theme
+
+    def capture(name):
+        QTest.qWait(220)
+        assert window.grab().save(str(EVIDENCE / name))
+
+    window.show_page(0)
+    errors = []
+
+    def choose_schemes():
+        dialog = app.activeModalWidget()
+        try:
+            assert isinstance(dialog, SettingsDialog)
+            assert len(dialog.group.buttons()) == 4
+            assert dialog.grab().save(str(EVIDENCE / "settings.png"))
+            for choice in dialog.group.buttons():
+                choice.click()
+                app.processEvents()
+                assert current_theme() == THEMES[choice.key]
+            dialog.reduce_motion.setChecked(True)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            if dialog:
+                dialog.accept()
+
+    QTimer.singleShot(150, choose_schemes)
+    window.sidebar.settings.click()
+    assert not errors, errors
+    assert window.reduce_motion and not window.host_tree.isAnimated()
+    capture("vault-daylight.png")
+    window.sidebar.group.button(2).click()
+    window.archive_query.setText("target device")
+    window.archive_button.click()
+    deadline = time.monotonic() + 15
+    while window.archive_timer.isActive():
+        assert time.monotonic() < deadline
+        QTest.qWait(20)
+    assert window.archive_results.rowCount() == 1
+    window.archive_results.selectRow(0)
+    while window.record_view._task is not None:
+        assert time.monotonic() < deadline
+        QTest.qWait(20)
+    assert window.record_offset == 200
+    assert window.record_view.textCursor().selectedText() == "target device"
+    capture("archive-search.png")
+
+    window.sidebar.group.button(3).click()
+    local = Path(folder).resolve()
+    subfolder = local / "Configs"
+    subfolder.mkdir()
+    window.visit_local(subfolder)
+    window.local_back_button.click()
+    assert window.local_folder == local
+    window.visit_local(local, select="newer.cfg")
+    assert window.open_file_button.isEnabled() and window.reveal_button.isEnabled()
+    files = window.local_files
+    older = files.findItems("older.cfg", Qt.MatchExactly)[0]
+    files.selectionModel().select(files.indexFromItem(older), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+    assert not window.open_file_button.isEnabled()
+    assert len(files.selectionModel().selectedRows()) == 2
+
+    queue = window.file_queue
+    queue.clear_finished()
+    original_run, original_demo = window.run_transfer, window.demo
+    pending = []
+    try:
+        window.run_transfer = lambda operation, done, description: pending.append(done)
+        window.demo = False
+        window.upload_file()
+        assert len(queue.entries) == 2
+        pending.pop()(None)  # Simulate an absent destination.
+        queue.progress(47, 100)
+        assert "47%" in queue.table.item(0, 3).text()
+        assert queue.table.isVisible()
+        capture("queue.png")
+        pending.pop()(None)
+        pending.pop()(None)
+        pending.pop()(None)
+        assert [item.state for item in queue.entries] == ["Complete", "Complete"]
+    finally:
+        window.demo = original_demo
+        window.run_transfer = original_run
+    print("Native v0.5 schemes, motion, archive search, Back, file selection and queue controls passed", flush=True)
 
 
 def native_ui():
@@ -321,7 +414,8 @@ def native_ui():
         assert not errors, errors
         assert captured and window.known_hosts_path.read_bytes() == previous
         native_v040(window, app, folder)
-        window.close()
+        native_v050(window, app, folder)
+        assert window.close()
         app.processEvents()
     print("Native Windows password controls and changed-key prompt passed at 125% scaling", flush=True)
 
@@ -334,9 +428,11 @@ def verify_executable(exe):
     from PyInstaller.utils.win32.versioninfo import read_version_info_from_executable
     packed = CArchiveReader(str(exe))
     members = {name.replace("\\", "/"): name for name in packed.toc}
-    for relative in ("third_party/README.md", "pint_terminal/assets/pint-terminal.png",
-                     "pint_terminal/assets/pint-terminal.ico", "pint_terminal/assets/pint-terminal.icns"):
-        assert packed.extract(members[relative]) == (ROOT / relative).read_bytes(), relative
+    for directory in (ROOT / "third_party", ROOT / "pint_terminal/assets"):
+        for source in directory.rglob("*"):
+            if source.is_file():
+                relative = source.relative_to(ROOT).as_posix()
+                assert packed.extract(members[relative]) == source.read_bytes(), relative
     assert f"PiNT Terminal {VERSION} includes" in (ROOT / "third_party/README.md").read_text()
     # The inspected runtime libraries must be the ones actually shipped.
     runtime_files = [Path(_ssl.__file__), Path(_sqlite3.__file__), Path(sys.base_prefix) / "python314.dll"]
@@ -383,7 +479,7 @@ def isolated_launch(exe):
         env = dict(os.environ)
         env.pop("QT_QPA_PLATFORM", None)
         env.pop("PYTHONPATH", None)
-        for page in (0, 1, 2, 3):
+        for page in range(5):
             assert list(isolated.iterdir()) == [standalone]
             capture = EVIDENCE / f"onefile-page{page}.png"
             subprocess.run([str(standalone), "--demo", "--page", str(page), "--screenshot", str(capture)],
@@ -429,8 +525,8 @@ def main():
     receipt = {"passed": True, "version": VERSION, "commit": commit, "os": platform.platform(),
                "machine": platform.machine(), "python": sys.version, "runtime": runtime,
                "bytes": exe.stat().st_size, "sha256": checksum, "source_sha256": before,
-               "native_isolated_exe_pages": [0, 1, 2, 3], "native_scaled_forms": True,
-               "native_v040_controls": True, **checks}
+               "native_isolated_exe_pages": list(range(5)), "native_scaled_forms": True,
+               "native_v040_controls": True, "native_v050_controls": True, **checks}
     (EVIDENCE / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
     print(json.dumps({key: receipt[key] for key in ("passed", "version", "commit", "bytes", "sha256")}), flush=True)
 

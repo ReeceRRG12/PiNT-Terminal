@@ -1,8 +1,11 @@
 import asyncio
-import builtins
 import ftplib
 import os
+import stat
+import sys
+import tempfile
 import threading
+from pathlib import Path
 
 import asyncssh
 import pytest
@@ -48,14 +51,66 @@ def exercise_transfer(host, known, tmp_path):
         result = tmp_path / "download.bin"
         client.download("folder/remote.bin", result)
         assert result.read_bytes() == source.read_bytes()
+        batch = tmp_path / "batch.bin"
+        client.download("folder/remote.bin", batch, overwrite=False)
+        assert batch.read_bytes() == source.read_bytes()
+        batch.write_bytes(b"concurrent save")
+        with pytest.raises(FileExistsError):
+            client.download("folder/remote.bin", batch, overwrite=False)
+        assert batch.read_bytes() == b"concurrent save"
+        if sys.platform == "darwin":
+            assert not result.stat().st_flags & stat.UF_HIDDEN
+            # Simulate macOS marking the staging file hidden during download.
+            def mark_hidden(_done, _total):
+                partial, = tmp_path.glob(".pint-*/*.part")
+                os.chflags(partial, stat.UF_HIDDEN | stat.UF_NODUMP)
+            client.download("folder/remote.bin", result, mark_hidden)
+            assert result.read_bytes() == source.read_bytes()
+            assert result.stat().st_flags & stat.UF_NODUMP
+            assert not result.stat().st_flags & stat.UF_HIDDEN
         with pytest.raises(Exception):
             client.download("missing.bin", result)
         assert result.read_bytes() == source.read_bytes()
-        assert not list(tmp_path.glob("*.part"))
+        assert not list(tmp_path.rglob("*.part"))
+        assert not list(tmp_path.glob(".pint-*"))
         assert progress[-1] == (source.stat().st_size, source.stat().st_size)
         client.delete("folder/remote.bin")
         client.delete("folder", is_dir=True)
         assert client.listdir(".") == []
+
+
+@pytest.mark.parametrize("filename", ["switch.cfg", ".profile", pytest.param("x" * 251 + ".cfg", id="255-characters")])
+def test_download_staging_keeps_the_destination_name_and_private_file(tmp_path, filename):
+    target = tmp_path / filename
+    try:
+        target.write_bytes(b"previous")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 206:
+            pytest.skip("This system disallows paths longer than Windows MAX_PATH")
+        raise
+
+    class FTP:
+        def voidcmd(self, _command):
+            pass
+        def size(self, _name):
+            return 4
+        def retrbinary(self, _command, receive, blocksize):
+            receive(b"data")
+            assert target.read_bytes() == b"previous"
+            partial, = tmp_path.glob(".pint-*/*.part")
+            assert not partial.name.startswith(".")
+            if sys.platform == "darwin":
+                os.chflags(partial, stat.UF_HIDDEN)
+
+    client = TransferClient(Host(name="FTP", address="127.0.0.1", protocol="ftp"), tmp_path / "known")
+    client._ftp = FTP()
+    client.download("remote.cfg", target)
+    assert list(tmp_path.iterdir()) == [target]
+    assert target.read_bytes() == b"data"
+    if sys.platform == "darwin":
+        assert bool(target.stat().st_flags & stat.UF_HIDDEN) == filename.startswith(".")
+    if os.name == "posix":
+        assert stat.S_IMODE(target.stat().st_mode) & 0o077 == 0
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -182,17 +237,17 @@ async def test_interrupted_sftp_download_preserves_existing_file(tmp_path, inter
     local = tmp_path / "local.bin"
     local.write_bytes(b"keep existing file")
     partial_handles = []
-    real_open, real_unlink = builtins.open, os.unlink
-    def track_open(path, *args, **kwargs):
-        file = real_open(path, *args, **kwargs)
-        if isinstance(path, (str, bytes, os.PathLike)) and os.fsdecode(path).endswith(".part"):
-            partial_handles.append((os.fsdecode(path), file))
+    real_open, real_unlink = tempfile.NamedTemporaryFile, os.unlink
+    def track_open(*args, **kwargs):
+        file = real_open(*args, **kwargs)
+        if file.name.endswith(".part"):
+            partial_handles.append(file)
         return file
     def unlink_closed_file(path, *args, **kwargs):
-        name = os.fsdecode(path)
-        assert all(file.closed for opened, file in partial_handles if opened == name), "Temporary download file must be closed before deletion"
+        name = Path(os.fsdecode(path)).name
+        assert all(file.closed for file in partial_handles if Path(file.name).name == name), "Temporary download file must be closed before deletion"
         return real_unlink(path, *args, **kwargs)
-    monkeypatch.setattr(builtins, "open", track_open)
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", track_open)
     monkeypatch.setattr(os, "unlink", unlink_closed_file)
     key = asyncssh.generate_private_key("ssh-ed25519")
     reading, release = asyncio.Event(), asyncio.Event()
@@ -224,8 +279,9 @@ async def test_interrupted_sftp_download_preserves_existing_file(tmp_path, inter
         with pytest.raises(TransferCancelled if interruption == "cancel" else TimeoutError):
             await asyncio.wait_for(asyncio.shield(task), 5)
         assert local.read_bytes() == b"keep existing file"
-        assert partial_handles and all(file.closed for _, file in partial_handles)
-        assert not list(tmp_path.glob("*.part"))
+        assert partial_handles and all(file.closed for file in partial_handles)
+        assert not list(tmp_path.rglob("*.part"))
+        assert not list(tmp_path.glob(".pint-*"))
     finally:
         release.set()
         if "client" in holder:
@@ -269,7 +325,8 @@ def test_cancel_ftp_download_preserves_existing_file(tmp_path):
         assert not download_thread.is_alive(), "FTP cancellation did not unblock the transfer"
         assert errors, "Cancelled download unexpectedly completed"
         assert local.read_bytes() == b"keep existing file"
-        assert not list(tmp_path.glob("*.part"))
+        assert not list(tmp_path.rglob("*.part"))
+        assert not list(tmp_path.glob(".pint-*"))
     finally:
         if "client" in holder:
             holder["client"].cancel()

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pint-terminal"
-version = "0.4.0"
+version = "0.5.0"
 description = "PiNT desktop terminal, connection vault and network file tools"
 classifiers = ["Development Status :: 5 - Production/Stable"]
 requires-python = ">=3.11"
@@ -28,7 +28,7 @@ pint-terminal = "pint_terminal.app:main"
 include = ["pint_terminal*"]
 
 [tool.setuptools.package-data]
-pint_terminal = ["assets/*.png", "assets/*.ico", "assets/*.icns"]
+pint_terminal = ["assets/*.png", "assets/*.ico", "assets/*.icns", "assets/*.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

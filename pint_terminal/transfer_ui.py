@@ -1,9 +1,34 @@
-"""Chronological and numeric sorting for the file browser."""
+"""File browser item sorting and desktop integration."""
 
 from datetime import datetime
+import ntpath
+import os
+import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QProcess, Qt
 from PySide6.QtWidgets import QTableWidgetItem
+
+
+def reveal_file(path):
+    """Ask the native file manager to select a local file without opening it."""
+    if sys.platform == "darwin":
+        started, _ = QProcess.startDetached("/usr/bin/open", ["-R", path])
+    elif sys.platform == "win32":
+        explorer = ntpath.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+        started, _ = QProcess.startDetached(explorer, ["/select,", ntpath.normpath(path)])
+    else:
+        return False
+    return started
+
+
+def format_size(size):
+    """Keep byte counts sortable while displaying a compact value."""
+    if size < 1024:
+        return f"{size} B"
+    for unit in ("KiB", "MiB", "GiB", "TiB", "PiB"):
+        size /= 1024
+        if size < 1024 or unit == "PiB":
+            return f"{size:.1f} {unit}"
 
 
 def format_modified(timestamp):

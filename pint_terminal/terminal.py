@@ -11,14 +11,13 @@ import sys
 from typing import Callable
 
 import pyte
-from PySide6.QtCore import QRect, QSize, Qt, Signal, QTimer
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QKeyEvent, QKeySequence, QPainter
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal, QTimer
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QKeyEvent, QKeySequence, QPainter, qGray
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QMenu
 
+from .theme import current_theme
 
-BACKGROUND = "#101722"
-FOREGROUND = "#EDF3FA"
-ACCENT = "#62D6C7"
+
 ANSI_COLOURS = {
     "black": "#17212F", "red": "#F07886", "green": "#78D6A5",
     "brown": "#E9C779", "yellow": "#E9C779", "blue": "#76AEED",
@@ -28,6 +27,19 @@ ANSI_COLOURS = {
     "brightyellow": "#F6D992", "brightblue": "#9BC8FF",
     "brightmagenta": "#DCBBFF", "brightcyan": "#8BEFE1",
     "brightwhite": "#FFFFFF",
+}
+
+# Darker inks for ANSI text on a light canvas. Explicit colour pairs and
+# indexed or truecolour values remain under the terminal application's control.
+LIGHT_ANSI_TEXT = {
+    "black": "#121D2B", "red": "#A52436", "green": "#106643",
+    "brown": "#804D04", "yellow": "#804D04", "blue": "#2052AB",
+    "magenta": "#843E99", "cyan": "#006273", "white": "#46546A",
+    "brightblack": "#606C7D", "brightred": "#C4263F",
+    "brightgreen": "#007644", "brightbrown": "#965F07",
+    "brightyellow": "#965F07", "brightblue": "#165ED7",
+    "brightmagenta": "#A52BB7", "brightcyan": "#007281",
+    "brightwhite": "#5C677A",
 }
 
 
@@ -335,8 +347,13 @@ class TerminalWidget(QAbstractScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         self.verticalScrollBar().valueChanged.connect(self._scroll_changed)
-        self.setStyleSheet(f"QAbstractScrollArea {{ background: {BACKGROUND}; border: 0; }} QScrollBar:vertical {{ background: {BACKGROUND}; width: 10px; }} QScrollBar::handle:vertical {{ background: #344457; border-radius: 4px; min-height: 24px; }} QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}")
+        self.setObjectName("terminal")
         self._update_range(True)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange):
+            self.viewport().update()
 
     def sizeHint(self):
         return QSize(80 * self._cell_width + self._padding * 2 + 10, 24 * self._cell_height + self._padding * 2)
@@ -427,14 +444,14 @@ class TerminalWidget(QAbstractScrollArea):
         return result
 
     @staticmethod
-    def _colour(value, default):
+    def _colour(value, default, named=ANSI_COLOURS):
         if value in (None, "default"):
-            return QColor(default)
-        value = ANSI_COLOURS.get(value, value)
+            return default
+        value = named.get(value, value)
         if len(value) == 6 and not value.startswith("#"):
             value = "#" + value
         colour = QColor(value)
-        return colour if colour.isValid() else QColor(default)
+        return colour if colour.isValid() else default
 
     def _selection(self):
         if self._selection_start is None or self._selection_end is None:
@@ -442,8 +459,14 @@ class TerminalWidget(QAbstractScrollArea):
         return tuple(sorted((self._selection_start, self._selection_end)))
 
     def paintEvent(self, event):
+        theme = current_theme()
+        background = QColor(theme.console)
+        foreground = QColor(theme.text)
+        highlight = QColor(theme.selection)
+        inks = LIGHT_ANSI_TEXT if theme.light else ANSI_COLOURS
+        dark_ink, light_ink = QColor(Qt.black), QColor(Qt.white)
         painter = QPainter(self.viewport())
-        painter.fillRect(self.viewport().rect(), QColor(BACKGROUND))
+        painter.fillRect(self.viewport().rect(), background)
         try:
             rows = self._rows(self._top_line, self._visible_rows() + 1)
         except Exception as error:
@@ -463,12 +486,19 @@ class TerminalWidget(QAbstractScrollArea):
                 x = self._padding + column * self._cell_width
                 if x >= self.viewport().width():
                     break
-                fg = self._colour(cell.get("fg"), FOREGROUND)
-                bg = self._colour(cell.get("bg"), BACKGROUND)
+                if cell.get("bg") in (None, "default"):
+                    bg = background
+                    fg = self._colour(cell.get("fg"), foreground, inks)
+                else:
+                    # A command may request a black background even in Daylight.
+                    # Only adjust the ink when the application left it unspecified.
+                    bg = self._colour(cell["bg"], background)
+                    fallback = light_ink if qGray(bg.rgb()) < 120 else dark_ink
+                    fg = self._colour(cell.get("fg"), fallback)
                 if cell.get("reverse"):
                     fg, bg = bg, fg
                 if selection and selection[0] <= (logical_row, column) < selection[1]:
-                    bg, fg = QColor("#315F66"), QColor(FOREGROUND)
+                    bg, fg = highlight, foreground
                 width = 2 if column + 1 < len(cells) and cells[column + 1].get("data") == "" else 1
                 rect = QRect(x, y, self._cell_width * width, self._cell_height)
                 painter.fillRect(rect, bg)
@@ -485,7 +515,7 @@ class TerminalWidget(QAbstractScrollArea):
         if self._connected and not cursor.hidden and 0 <= cursor_row < self._visible_rows():
             x = self._padding + min(cursor.x, self.screen.columns - 1) * self._cell_width
             y = self._padding + cursor_row * self._cell_height
-            painter.setPen(QColor(ACCENT))
+            painter.setPen(QColor(theme.accent))
             painter.drawRect(x, y, self._cell_width - 1, self._cell_height - 1)
         painter.end()
 

@@ -142,6 +142,7 @@ class HostDialog(QDialog):
         scroll.setWidget(content)
         layout.addWidget(scroll, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setObjectName("primary")
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -225,7 +226,7 @@ class GroupDialog(QDialog):
         for field in (self.name, self.username, self.password, self.key):
             field.setMinimumHeight(42)
         layout.addLayout(form)
-        note = (f"This group contains {device_count} device(s). " if group else "")
+        note = (f"This group contains {device_count} {'device' if device_count == 1 else 'devices'}. " if group else "")
         layout.addWidget(_label(
             note + "New sessions and file operations use these defaults. "
             "Existing sessions keep their credentials. "
@@ -233,6 +234,7 @@ class GroupDialog(QDialog):
             "Telnet login remains interactive. SSH key files are not included in workspace exports.", "muted"))
         layout.addStretch()
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setObjectName("primary")
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
