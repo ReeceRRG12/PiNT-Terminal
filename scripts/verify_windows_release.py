@@ -507,6 +507,10 @@ def main():
     before = source_manifest()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     (EVIDENCE / "inputs.json").write_text(json.dumps({"commit": commit, "runtime": runtime, "source_sha256": before}, indent=2))
+    # Exercise the actual Windows font and paint backend as well as the
+    # offscreen suite. Retain colour samples to diagnose renderer failures.
+    run_logged([sys.executable, "-m", "pytest", "-q", "-s", "tests/test_terminal_theme.py"],
+               "terminal-native-colours.log", env=dict(os.environ, QT_QPA_PLATFORM="windows", QT_SCALE_FACTOR="1.25"))
     test_env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8")
     run_logged([sys.executable, "-m", "pytest", "-v", "--durations=10", "-o", "faulthandler_timeout=60",
                 "--junitxml=" + str(EVIDENCE / "tests.xml")], "tests.log", env=test_env)
