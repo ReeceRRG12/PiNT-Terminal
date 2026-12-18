@@ -125,7 +125,7 @@ def stylesheet(t: Theme):
         selection-background-color: {t.selection}; selection-color: {t.text}; padding: 4px; }}
     QMenu::item {{ padding: 8px 16px; }}
     QMenu::item:selected {{ background: {t.selection}; }}
-    QPlainTextEdit {{ background: {t.console}; border: 1px solid {t.border}; border-radius: 9px; padding: 10px; }}
+    QPlainTextEdit, QTextEdit#releaseNotes {{ background: {t.console}; border: 1px solid {t.border}; border-radius: 9px; padding: 10px; }}
     QAbstractScrollArea#terminal {{ background: {t.console}; border: 0; }}
     QTableWidget, QTreeWidget {{ background: {t.panel}; alternate-background-color: {t.panel};
         border: 1px solid {t.border}; border-radius: 10px; gridline-color: {t.border};

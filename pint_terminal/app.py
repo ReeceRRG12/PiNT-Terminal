@@ -38,6 +38,7 @@ from .transfer_ui import TransferFileItem, format_modified, format_size, reveal_
 from .tftp import TFTPServer
 from .theme import DEFAULT_THEME, apply_theme
 from .appearance import SettingsDialog, reduced_motion, saved_theme
+from .update_ui import UpdateNotice, checks_enabled
 from .icons import icon
 from .shell import Sidebar, FileDelegate, ProtocolDelegate, brand, button, detail_rows, divider, label
 
@@ -435,6 +436,7 @@ class MainWindow(QMainWindow):
         self.workspace = workspace
         self.demo = demo
         self.settings = settings
+        self.update_notice = None
         self.reduce_motion = reduced_motion(settings)
         self.store = RecordStore(workspace.recordings_path, workspace.key)
         self.runtime_dir = tempfile.TemporaryDirectory(prefix="pint-runtime-")
@@ -1891,7 +1893,10 @@ def main(argv=None):
         workspace = demo_workspace(demo_dir.name)
     else:
         welcome = Welcome()
+        notice = UpdateNotice(welcome) if checks_enabled(settings) else None
         if welcome.exec() != QDialog.Accepted:
+            if notice:
+                notice.dismiss()
             return 0
         workspace = welcome.workspace
     try:
@@ -1907,6 +1912,8 @@ def main(argv=None):
         window.session_tabs.addTab(pane, "Core switch • Demo")
         window.show_page(args.page)
     else:
+        if notice:
+            notice.move_to(window)
         size = workspace.settings.get("window_size", [1440, 900])
         if isinstance(size, list) and len(size) == 2 and all(isinstance(n, int) for n in size):
             window.resize(max(1100, min(size[0], 3840)), max(720, min(size[1], 2160)))

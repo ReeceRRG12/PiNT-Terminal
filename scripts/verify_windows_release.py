@@ -397,6 +397,38 @@ def native_v060(app, folder):
     print("Native v0.6 serial quick connect, simulated COM refresh, profile persistence and cancel passed", flush=True)
 
 
+def native_updates(window, app):
+    """Check the running architecture and the manual update dialogue offline."""
+    from unittest.mock import patch
+    from PySide6.QtNetwork import QSslSocket
+    from pint_terminal.appearance import SettingsDialog
+    from pint_terminal.releases import parse_release
+    from pint_terminal.update_ui import UpdateDialog
+    from pint_terminal.updates import UpdateClient
+
+    assert QSslSocket.supportsSsl()
+    name = "PiNT-Terminal-1.2.3-Windows-x64.exe"
+    release = parse_release(json.dumps({
+        "draft": False, "prerelease": False, "tag_name": "v1.2.3",
+        "body": "Example release notes for the Windows update check.",
+        "assets": [{"name": name, "state": "uploaded", "size": 53000000, "digest": "sha256:" + "a" * 64,
+                    "browser_download_url": f"https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v1.2.3/{name}"}],
+    }).encode(), installed="1.2.2")
+    assert release.filename == name
+    settings = SettingsDialog(window, None)
+    settings.show()
+    with patch.object(UpdateClient, "check", lambda client: client.checked.emit(release)):
+        settings.check_updates.click()
+    app.processEvents()
+    dialog = settings.findChild(UpdateDialog)
+    assert dialog.isVisible() and dialog.dismiss.text() == "Not now"
+    assert dialog.action.isVisible() and dialog.action.text() == "Download update"
+    assert dialog.grab().save(str(EVIDENCE / "update-offer.png"))
+    dialog.dismiss.click()
+    settings.close()
+    app.processEvents()
+
+
 def native_ui():
     import asyncssh
     from PySide6.QtCore import QTimer
@@ -463,6 +495,7 @@ def native_ui():
         native_v040(window, app, folder)
         native_v050(window, app, folder)
         native_v060(app, folder)
+        native_updates(window, app)
         assert window.close()
         app.processEvents()
     print("Native Windows password controls and changed-key prompt passed at 125% scaling", flush=True)
@@ -480,8 +513,13 @@ def verify_executable(exe):
                       "serial.tools.list_ports", "serial.tools.list_ports_common", "serial.tools.list_ports_windows",
                       "pint_terminal.serial_ports", "pint_terminal.serial_profiles"}
     assert serial_modules <= set(pyz.toc), serial_modules - set(pyz.toc)
+    update_modules = {"pint_terminal.releases", "pint_terminal.updates", "pint_terminal.update_ui",
+                      "pint_terminal.update_storage"}
+    assert update_modules <= set(pyz.toc), update_modules - set(pyz.toc)
     assert importlib.metadata.version("pyserial") in pyz.extract("serial").co_consts
     members = {name.replace("\\", "/"): name for name in packed.toc}
+    assert "PySide6/QtNetwork.pyd" in members
+    assert any(name.endswith("/tls/qschannelbackend.dll") for name in members)
     assert packed.extract(members["LICENSE"]) == (ROOT / "LICENSE").read_bytes()
     for directory in (ROOT / "third_party", ROOT / "pint_terminal/assets"):
         for source in directory.rglob("*"):

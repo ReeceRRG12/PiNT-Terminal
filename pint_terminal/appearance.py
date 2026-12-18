@@ -9,6 +9,9 @@ from PySide6.QtWidgets import (
 )
 
 from .theme import DEFAULT_THEME, THEMES, apply_theme, current_theme
+from . import __version__
+from .shell import button, divider, label
+from .update_ui import LAUNCH_KEY, UpdateDialog, checks_enabled
 
 
 def saved_theme(settings):
@@ -111,8 +114,21 @@ class SettingsDialog(QDialog):
         self.reduce_motion = QCheckBox("Reduce motion")
         self.reduce_motion.setChecked(reduced_motion(settings) if settings else parent.reduce_motion)
         self.reduce_motion.toggled.connect(self.change_motion)
+        layout.addWidget(self.reduce_motion)
+        layout.addWidget(divider())
+        updates = QHBoxLayout()
+        updates.addWidget(label("Software updates", "section"))
+        updates.addStretch()
+        updates.addWidget(label(f"Installed   {__version__}", "muted"))
+        layout.addLayout(updates)
+        self.check_on_launch = QCheckBox("Check for updates on launch")
+        self.check_on_launch.setChecked(checks_enabled(settings))
+        self.check_on_launch.setEnabled(settings is not None)
+        self.check_on_launch.toggled.connect(self.change_checks)
+        layout.addWidget(self.check_on_launch)
         controls = QHBoxLayout()
-        controls.addWidget(self.reduce_motion)
+        self.check_updates = button("Check for updates", self.check_now)
+        controls.addWidget(self.check_updates)
         controls.addStretch()
         done = QPushButton("Done")
         done.setObjectName("primary")
@@ -120,6 +136,17 @@ class SettingsDialog(QDialog):
         done.clicked.connect(self.accept)
         controls.addWidget(done)
         layout.addLayout(controls)
+
+    def change_checks(self, checked):
+        if self.settings is not None:
+            self.settings.setValue(LAUNCH_KEY, checked)
+            if not checked and self.parent().update_notice:
+                self.parent().update_notice.dismiss()
+
+    def check_now(self):
+        if self.parent().update_notice:
+            self.parent().update_notice.dismiss()
+        UpdateDialog(self).open()
 
     def choose_theme(self, button):
         if self.settings:

@@ -4,6 +4,10 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.7.0 adds optional launch checks, manual checks in Settings and verified downloads from GitHub Releases. Keep installation manual until publisher signing is available. Check future releases against both platform filenames, file sizes and SHA-256 values before publication.
+
+Reproduce and isolate the Qt Cocoa accessibility crash when a client first inspects the demo vault on macOS. The same failure was observed in the original 0.6.0 and the local update build. See `PLATFORM_ACCEPTANCE.md`.
+
 Version 0.6.0 adds Serial quick connect, saved serial devices, predefined and custom serial profiles, and manual reconnect. Test a Keyspan adapter and direct USB console cable on approved equipment. Check driver discovery, hot unplug, port reassignment, baud rates, flow control and reopened recordings on both platforms.
 
 Version 0.5.0 includes a refreshed interface, four local colour schemes, reduced motion, local and remote folder history, and explicit opening or revealing of local downloads. Platform verification is recorded in the release notes. The macOS download path now clears the hidden flag from ordinary staged files. If visibility problems recur, check when the flag is applied and whether the destination volume or save dialog affects it.
@@ -30,7 +34,7 @@ Version 0.2.0 includes the group/device vault, shared group credentials and devi
 - Recursive transfers, queue persistence and resume, remote rename/delete and FTPS.
 - TFTP uploads, opt-in overwrite policy and negotiated options if needed by target devices.
 - Optional vault idle lock, passphrase changes and safe concurrent workspace editing.
-- Signed macOS/Windows packages, supported OS/CPU matrix, versioned migrations and update delivery. Align CI packaging runtimes with the bundled dependency notices before distributing CI-built binaries; current release packages use the verified local runtimes.
+- Publisher-signed macOS and Windows packages, supported OS/CPU matrix and versioned migrations. The current source checks for stable updates and verifies downloads. Keep installation manual pending secure publisher signing. Align CI packaging runtimes with the bundled dependency notices before distributing CI-built binaries.
 
 ## Deliberately outside this first build
 

@@ -1,5 +1,17 @@
 # Platform acceptance
 
+## 0.7.0 stable release checks
+
+On 18 December 2026 the macOS Apple Silicon release suite passed **360 tests and 7 subtests** with two Windows-only skips. Native checks covered all four colour schemes, Settings, a simulated future release, progress and manual installation guidance. The 0.7.0 app queried GitHub and correctly skipped the older release. The DMG passed image verification, a read-only mount and strict signature validation of a copy. All five demo pages launched. The packaged Python modules matched the source, and the bundle included Qt Network, the native TLS plug-in, the MIT licence and third-party notices.
+
+The Windows suite passed **358 tests and 7 subtests** across five batches. Four tests were skipped for platform or symlink permissions. The 255-character filename case ran separately using an extended-length temporary path. Both platforms covered the same 362 test cases, including 80 applicable updater checks per platform.
+
+The Windows x64 standalone EXE was built with the pinned runtime and tested under emulation on Windows 11 ARM64. Checks covered the executable architecture, embedded update modules, Qt Network, Schannel, licence, icon, version and all five demo pages in an otherwise empty folder. At 125% scaling, the native Windows update prompt correctly selected the x64 package and supported **Not now**. A live check from source reached GitHub using Schannel. The Windows EXE is unsigned. The Mac app has an ad hoc signature and is not notarised.
+
+The updater tests cover numeric version comparison, exclusion of drafts and pre-releases, CPU selection, HTTPS redirects, offline launches, opt-in persistence, progress, cancellation, retries, file size and SHA-256 mismatches, filename collisions, Mac quarantine and Windows security zones. In development checks, three fresh launches with isolated settings confirmed that the default and disabled states made no requests, and that an enabled offline check stayed quiet. With an older version simulated on Mac, a live download was cancelled, restarted and matched the published 0.6.0 DMG. The download was never opened.
+
+**Known issue on macOS** · Automated accessibility inspection on initial load of the Vault demo crashed in Qt's Cocoa plug-in in both the original 0.6.0 app and an early updater build. The first eleven crash frames matched. The packaged update check ran successfully from another demo page.
+
 ## 0.6.0 serial consoles, local source
 
 On 18 December 2026 the macOS Python 3.14.4 suite passed **280 tests and 7 subtests** in 61.66 seconds. The 50 serial cases cover discovery, unavailable or busy ports, form behaviour, profile changes and rollback, mixed encrypted workspaces, manual reconnect, partial writes and suppressed input replay. Simulated COM ports exercise Windows naming. A Mac-only pseudo-terminal test uses pySerial for input, output, reconnect and reopened recordings.

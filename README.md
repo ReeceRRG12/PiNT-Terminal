@@ -2,16 +2,16 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
-**Version 0.6.0** adds serial quick connect, reusable line settings and saved serial devices.
+**Version 0.7.0** adds stable release checks and verified downloads in Settings. Launch checks are optional and off by default.
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.6.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.6.0).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.7.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.0).
 
-- **macOS Apple Silicon** · Open [PiNT-Terminal-0.6.0-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.6.0/PiNT-Terminal-0.6.0-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows x64** · Download and run [PiNT-Terminal-0.6.0-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.6.0/PiNT-Terminal-0.6.0-Windows-x64.exe). This standalone executable includes Python and its runtime.
+- **macOS Apple Silicon** · Open [PiNT-Terminal-0.7.0-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.0/PiNT-Terminal-0.7.0-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows x64** · Download and run [PiNT-Terminal-0.7.0-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.0/PiNT-Terminal-0.7.0-Windows-x64.exe). This standalone executable includes Python and its runtime.
 
-Windows is unsigned; macOS uses a local development signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
+The Windows executable is unsigned. The Mac app uses an ad hoc signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
 Existing devices keep their saved credentials when upgraded. Workspaces containing saved serial devices require 0.6.0 or later. Export a backup before adding a serial device if you need to return to an older app.
 
@@ -39,11 +39,23 @@ py -3.12 -m venv .venv
 
 After setup, double-click `Launch PiNT Terminal.bat`.
 
-For a disposable visual preview with example hosts and no network connections:
+For a disposable visual preview with example hosts and no automatic network connections:
 
 ```sh
 python -m pint_terminal --demo
 ```
+
+## Application updates
+
+If you are running 0.6.0 or earlier, download 0.7.0 manually using the links above. From 0.7.0 onwards, PiNT can check for and download future stable versions.
+
+Open **Settings → Check for updates** to compare the installed version with the latest stable [GitHub release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest). If a newer compatible version is available, review its release notes and choose **Download update** or **Not now**.
+
+**Check for updates on launch** is off by default. Enabling it saves a preference on this computer, separate from your encrypted workspace. The check runs in the background while you choose a workspace. A newer release adds **View update** to the welcome screen or the workspace status bar. An offline launch remains quiet. Demo mode skips launch checks. A manual check works even when launch checks are off.
+
+PiNT checks GitHub over HTTPS without sending workspace or credential data. It selects the Apple Silicon DMG or Windows x64 EXE for the running build. Downloads start only when requested. **Cancel** stops the transfer. PiNT verifies the size and SHA-256 of the staged file against GitHub's release metadata and applies macOS quarantine or Windows Mark of the Web before saving it in **Downloads**. Existing files keep their names and contents. A volume without hard links or the required security metadata cannot receive an in-app update.
+
+**Installation is manual.** Use **Show in Finder** or **Show in Explorer** to locate the verified file. Finish sessions, back up your workspace and quit PiNT before installing. Follow the operating system's security prompts. The checksum verifies file integrity against GitHub. Publisher signing is still pending. PiNT never launches the download, replaces the running app or changes your workspace during an update check or download.
 
 ## Serial consoles in 0.6.0
 
@@ -146,7 +158,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 - SSH MFA prompts, encrypted private-key passphrase prompts, a shared identity/keychain UI, jump hosts, forwarding, snippets and split panes are pending.
 - The queue runs serially and is not saved across launches. New batch downloads use a hard link to prevent replacing a file created during transfer. On volumes without hard-link support, use single-file Save As. Remote rename/delete UI, recursive transfers, resumable transfers and FTPS are pending. SFTP operations have a 120-second cap; FTP sockets have a 30-second timeout. Cancelled uploads may leave an incomplete remote file.
 - TFTP currently supports octet-mode downloads with 512-byte blocks, retries and concurrent clients. It has no upload mode or negotiated block-size support. Serving a LAN requires selecting its interface address and allowing appropriate UDP traffic. The app does not request elevation for UDP 69.
-- Automatic vault locking, passphrase rotation, multi-instance editing protection, signed installers and update delivery are pending.
+- Automatic vault locking, passphrase rotation, multi-instance editing protection and signed installers are pending.
 
 ## Verify and package
 
@@ -154,10 +166,12 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.6.0 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.7.0 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.
+
+For a future stable update, keep `pyproject.toml` and `pint_terminal.__version__` aligned. For version `X.Y.Z`, use tag `vX.Y.Z`, a release description, `PiNT-Terminal-X.Y.Z-macOS-arm64.dmg`, `PiNT-Terminal-X.Y.Z-Windows-x64.exe` and `SHA256SUMS.txt`. Confirm each uploaded asset's byte count and GitHub `sha256:` digest against the local package and checksums. The app reads [GitHub's latest release API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) and requires a unique matching asset with complete metadata. Drafts, pre-releases, suffixed tags and versions at or below the installed version do not produce an offer. No separate update feed or token is needed.
 
 Tests use temporary workspaces and local loopback servers, with no production-device access. Qt tests run offscreen. Build on each target operating system; PyInstaller is not a cross-compiler. Build from the saved specification to retain the app identifier and version metadata. The macOS development bundle is not a notarised distribution release. [GitHub verification passed on macOS and Windows with Python 3.12](https://github.com/ReeceRRG12/PiNT-Terminal/actions/runs/40095170700) for the initial beta source.
 
