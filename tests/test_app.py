@@ -5,6 +5,7 @@ import asyncssh
 from dataclasses import replace
 import os
 from pathlib import Path
+import sys
 import threading
 import time
 
@@ -636,6 +637,137 @@ async def pump_until(qt_app, predicate, timeout=6):
         qt_app.processEvents()
         await asyncio.sleep(0.01)
     qt_app.processEvents()
+
+
+def test_serial_device_details_search_and_transfer_exclusion(window, ui_workspace):
+    host = Host(name="Rack console", protocol="serial", address="COM11", group="Lab",
+                baud_rate=115200, flow_control="rtscts")
+    ui_workspace.hosts.append(host)
+    window.refresh_hosts()
+    window.select_vault_item("Lab", "group")
+    assert "Serial consoles" in window.detail_body.toPlainText()
+    window.search.setText("serial")
+    assert group_item(window, "Lab").childCount() == 1
+    window.host_tree.setCurrentItem(device_item(window, host))
+    assert window.selected_host() == host and window.transfer_hosts.findData(host.id) == -1
+    details = window.detail_body.toPlainText()
+    assert all(text in details for text in ("COM11", "115200", "8N1", "RTS/CTS"))
+    assert "Password" not in details and "credentials" not in details
+    assert window.connect_button.text() == "Connect"
+
+
+@pytest.mark.asyncio
+async def test_serial_quick_connect_from_empty_vault(window, ui_workspace, qt_app, notices, monkeypatch):
+    from unittest.mock import Mock
+    from serial.tools.list_ports_common import ListPortInfo
+    from pint_terminal.dialogs import SerialQuickConnectDialog
+
+    ui_workspace.hosts.clear()
+    ui_workspace.groups.clear()
+    window.refresh_hosts()
+    port = ListPortInfo("COM11", skip_link_detection=True)
+    port.description = "USB serial adapter"
+    scan = Mock(return_value=[port])
+    monkeypatch.setattr("pint_terminal.serial_ports.list_ports.comports", scan)
+    adapter = Mock()
+    adapter.read.return_value = b""
+    opener = Mock(return_value=adapter)
+    monkeypatch.setattr("pint_terminal.transport.serial.Serial", opener)
+    window.demo = True
+    window.serial_button.click()
+    assert not window.sessions and not scan.called
+    window.demo = False
+    monkeypatch.setattr(SerialQuickConnectDialog, "exec", lambda self: QDialog.Rejected)
+    window.serial_button.click()
+    assert not window.sessions and not opener.called
+
+    def choose(dialog):
+        assert dialog.serial_port.currentText() == ""
+        dialog.serial_port.setCurrentIndex(0)
+        dialog.profile.setCurrentText("115200 8N1")
+        dialog.save()
+        return dialog.result()
+
+    monkeypatch.setattr(SerialQuickConnectDialog, "exec", choose)
+    window.serial_button.click()
+    pane = window.session_tabs.currentWidget()
+    assert pane and window.pages.currentIndex() == 1
+    await pump_until(qt_app, lambda: pane.state.text() == "Connected")
+    assert opener.call_args.kwargs["port"] == "COM11" and opener.call_args.kwargs["baudrate"] == 115200
+    assert "COM11" in window.session_tabs.tabToolTip(0)
+    assert not ui_workspace.hosts and not ui_workspace.groups and not adapter.write.called
+    window.close_session(0)
+    assert not notices and not window.sessions
+    adapter.close.assert_called_once()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Uses a macOS pseudo-terminal as a serial adapter")
+@pytest.mark.asyncio
+async def test_saved_serial_console_round_trip(window, ui_workspace, qt_app, notices, monkeypatch):
+    from PySide6.QtTest import QTest
+    from serial.tools.list_ports_common import ListPortInfo
+
+    master, slave = os.openpty()
+    try:
+        os.set_blocking(master, False)
+        device = os.ttyname(slave)
+        monkeypatch.setattr("pint_terminal.serial_ports.list_ports.comports", lambda: [ListPortInfo(device)])
+        group = ui_workspace.find_group("Lab")
+        group.username, group.password = "lab-user", "lab-password"
+        host = Host(name="Bench console", protocol="serial", address=device, group=group.name)
+        ui_workspace.hosts.append(host)
+        ui_workspace.save()
+        window.refresh_hosts()
+        window.select_vault_item(host.id, "host")
+        window.connect_selected()
+        assert not notices
+        pane = window.session_tabs.currentWidget()
+        assert not pane.host.username and not pane.host.password
+        session_id = pane.session_id
+
+        async def exchange(prompt, command):
+            await pump_until(qt_app, lambda: pane.state.text() == "Connected")
+            data = f"\x1b[5n{prompt}\r\n"
+            assert os.write(master, data.encode()) == len(data.encode())
+            await pump_until(qt_app, lambda: prompt in "\n".join(pane.terminal.screen.display))
+            QTest.keyClicks(pane.terminal, command)
+            QTest.keyClick(pane.terminal, Qt.Key_Return)
+            received = bytearray()
+
+            def got_return():
+                try:
+                    received.extend(os.read(master, 4096))
+                except BlockingIOError:
+                    pass
+                return b"\r" in received
+
+            await pump_until(qt_app, got_return)
+            # No group login, terminal status response or input from a prior session.
+            assert received == command.encode() + b"\r"
+            return data
+
+        output = await exchange("Synthetic console login", "operator")
+        pane.disconnect_button.click()
+        await pump_until(qt_app, lambda: not pane.worker.isRunning() and
+                         window.store.list_sessions()[0]["ended"] is not None)
+        pane.terminal.input_ready.emit("stale input\r")
+        pane.reconnect_button.click()
+        output += await exchange("Synthetic switch ready", "show version")
+        assert "".join(window.store.read_output(session_id)) == output
+        assert window.close()
+        qt_app.processEvents()
+        assert b"Synthetic switch ready" not in ui_workspace.recordings_path.read_bytes()
+        with RecordStore(ui_workspace.recordings_path, ui_workspace.key) as reopened:
+            assert "".join(reopened.read_output(session_id)) == output
+            session, = reopened.list_sessions()
+            assert session["protocol"] == "serial" and session["address"] == device
+            assert session["ended"] is not None
+        assert not notices
+    finally:
+        if not window.store._closed:
+            window.close()
+        os.close(slave)
+        os.close(master)
 
 
 @pytest.mark.asyncio

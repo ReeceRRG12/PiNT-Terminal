@@ -1,4 +1,5 @@
 # Windows 11 ARM64, x64 Python 3.14.8 under emulation. Evidence, not a lockfile.
+# The Windows x64 release workflow also uses these pins, including pySerial from 0.6.0.
 altgraph==0.17.5
 ansicon==1.89.0
 asyncssh==2.24.1
@@ -18,6 +19,7 @@ pyftpdlib==2.2.0
 Pygments==2.21.0
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.9
+pyserial==3.5
 PySide6_Essentials==6.12.0
 pyte==0.8.2
 pytest==9.1.1

@@ -1,7 +1,9 @@
-"""SSH/Telnet sessions with explicit host trust and cancellable reconnects."""
+"""SSH, Telnet and serial sessions with cancellable reconnects."""
 from __future__ import annotations
 
 import asyncio
+import codecs
+from contextlib import closing
 from ipaddress import ip_address
 import os
 import struct
@@ -10,8 +12,11 @@ import threading
 from pathlib import Path
 
 import asyncssh
+import serial
 import telnetlib3
 from PySide6.QtCore import QThread, Signal
+
+from .serial_ports import require_serial_port
 
 
 class UnknownHostKey(Exception):
@@ -219,6 +224,37 @@ async def connect_ssh(host, known_hosts_path):
         raise
 
 
+class _SerialWriter:
+    """Bound input at the GUI boundary, with a fresh buffer for each port open."""
+
+    _LIMIT = 1024 * 1024
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._buffer = bytearray()
+
+    def write(self, text):
+        with self._lock:
+            if self._buffer is None:
+                return
+            space = self._LIMIT - len(self._buffer)
+            if len(text) <= space:
+                data = text.encode("utf-8")
+                if len(data) <= space:
+                    self._buffer.extend(data)
+                    return
+            # Never truncate a command and then append later keystrokes to it.
+            self._buffer = None
+
+    def take(self, size):
+        with self._lock:
+            if self._buffer is None:
+                raise serial.SerialException("Serial input buffer full. Reconnect and paste smaller blocks.")
+            chunk = self._buffer[:size]
+            del self._buffer[:size]
+            return chunk
+
+
 class SessionWorker(QThread):
     output = Signal(str)
     status = Signal(str)
@@ -313,7 +349,8 @@ class SessionWorker(QThread):
             if self._manual_reconnect:
                 failures = 0
                 continue
-            if not self.host.auto_reconnect:
+            # The OS can reassign a removed adapter's name to a different device.
+            if self.host.protocol == "serial" or not self.host.auto_reconnect:
                 return
             if asyncio.get_running_loop().time() - started > 60:
                 failures = 0
@@ -329,6 +366,8 @@ class SessionWorker(QThread):
 
     async def _session(self):
         protocol = self.host.protocol.lower()
+        if protocol == "serial":
+            return await self._serial_session()
         if protocol == "ssh":
             self._connection = await connect_ssh(self.host, self.known_hosts_path)
             process = await self._connection.create_process(
@@ -345,7 +384,7 @@ class SessionWorker(QThread):
             self._writer = self._connection = writer
             writer.set_ext_send_callback(telnetlib3.telopt.NAWS, lambda: (self._rows, self._cols))
         else:
-            raise ValueError("Terminal connections support SSH and Telnet")
+            raise ValueError("Terminal connections support SSH, Telnet and serial")
         self.status.emit("Connected")
         self._final_status = "Disconnected"
         while not self._stop.is_set():
@@ -361,6 +400,62 @@ class SessionWorker(QThread):
                 return None
         return "Session ended"
 
+    async def _serial_session(self):
+        host = self.host
+        device = require_serial_port(host.address)
+        if self._stop.is_set():
+            return
+        try:
+            port = serial.Serial(
+                port=device, baudrate=host.baud_rate, bytesize=host.data_bits,
+                parity=host.parity, stopbits=host.stop_bits, exclusive=True,
+                rtscts=host.flow_control == "rtscts", xonxoff=host.flow_control == "xonxoff",
+                timeout=0, write_timeout=0.5)
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"Cannot open {device}. Check the settings and close other apps using the port. {exc}"
+            ) from exc
+
+        with closing(port):
+            if self._stop.is_set():
+                return
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            self._writer = writer = _SerialWriter()
+            self._final_status = "Disconnected"
+            self.status.emit("Connected")
+            # Interleave reads and writes even during a large paste at low baud.
+            chunk_size = max(1, min(1024, host.baud_rate // 100))
+            pending = b""
+            try:
+                while not self._stop.is_set():
+                    data = port.read(65536)
+                    if data:
+                        text = decoder.decode(data)
+                        if text:
+                            self.output.emit(text)
+                    if self._stop.is_set():
+                        break
+                    if not pending:
+                        pending = writer.take(chunk_size)
+                    idle = not data and not pending
+                    if pending:
+                        written = port.write(pending)
+                        if not written:
+                            raise serial.SerialTimeoutException("Serial write timed out.")
+                        pending = pending[written:]
+                    # An empty non-blocking serial read means idle, not EOF.
+                    await asyncio.sleep(0.01 if idle else 0)
+            finally:
+                self._writer = None
+                try:
+                    port.reset_output_buffer()
+                except Exception:
+                    # The adapter may already be gone. Preserve the original error.
+                    pass
+                tail = decoder.decode(b"", final=True)
+                if tail:
+                    self.output.emit(tail)
+
     def _dispatch(self, callback):
         loop = self._loop
         if loop and loop.is_running():
@@ -374,6 +469,9 @@ class SessionWorker(QThread):
         writer = self._writer
         if writer is None or self._stop.is_set():
             return
+        if isinstance(writer, _SerialWriter):
+            writer.write(data)
+            return
         def write():
             if self._writer is writer and not self._stop.is_set():
                 try:
@@ -384,6 +482,8 @@ class SessionWorker(QThread):
 
     def resize(self, cols: int, rows: int):
         self._cols, self._rows = max(1, min(cols, 65535)), max(1, min(rows, 65535))
+        if self.host.protocol == "serial":
+            return
         def update():
             if not self._writer:
                 return
@@ -403,10 +503,12 @@ class SessionWorker(QThread):
 
     def reconnect(self):
         if not self.isRunning():
+            self._restart_requested = False
             self._stop.clear()
             self.start()
             return
-        if self._task and self._task.done():
+        # A previous Disconnect may still be releasing the port.
+        if self._stop.is_set() or (self._task and self._task.done()):
             self._restart_requested = True
             return
         def retry():

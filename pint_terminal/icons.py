@@ -12,6 +12,7 @@ from .theme import current_theme
 _PATHS = {
     "vault": "M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3Z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0 M12 9V7 M12 15V17 M15 12H17 M9 12H7",
     "terminal": "M4 5L11 12L4 19 M13 19H21",
+    "serial": "M8 3V8 M16 3V8 M5 8H19V11A7 7 0 0 1 5 11Z M12 18V22",
     "recordings": "M3 11a9 9 0 1 1 2 7 M3 5V11H9 M12 7V12L15 14",
     "transfer": "M3 7H20L16 3 M21 17H4L8 21",
     "server": "M3 4H21V10H3Z M3 14H21V20H3Z M7 7H8 M7 17H8",

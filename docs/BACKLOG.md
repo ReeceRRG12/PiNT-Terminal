@@ -4,6 +4,8 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.6.0 adds Serial quick connect, saved serial devices, predefined and custom serial profiles, and manual reconnect. Test a Keyspan adapter and direct USB console cable on approved equipment. Check driver discovery, hot unplug, port reassignment, baud rates, flow control and reopened recordings on both platforms.
+
 Version 0.5.0 includes a refreshed interface, four local colour schemes, reduced motion, local and remote folder history, and explicit opening or revealing of local downloads. Platform verification is recorded in the release notes. The macOS download path now clears the hidden flag from ordinary staged files. If visibility problems recur, check when the flag is applied and whether the destination volume or save dialog affects it.
 
 This version also includes a serial multi-file queue with per-file retry and cross-session output search with device, date, first matching line and navigation to further matches.
@@ -24,7 +26,7 @@ Version 0.2.0 includes the group/device vault, shared group credentials and devi
 - Filter the archive by device and date, stream clean text exports; retention/delete controls; timed terminal replay. Search within a complete selected recording and copying its readable transcript are implemented in 0.4.0.
 - Reusable credential identities across groups and key management; encrypted key passphrases; keyboard-interactive authentication; explicit host-key management. Group defaults and per-device overrides are implemented in the current source.
 - SSH jump hosts and tunnels; local/remote/dynamic port forwarding.
-- Saved tab arrangements, split panes, snippets and serial connections.
+- Saved tab arrangements, split panes and snippets.
 - Recursive transfers, queue persistence and resume, remote rename/delete and FTPS.
 - TFTP uploads, opt-in overwrite policy and negotiated options if needed by target devices.
 - Optional vault idle lock, passphrase changes and safe concurrent workspace editing.

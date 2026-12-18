@@ -1,5 +1,17 @@
 # Platform acceptance
 
+## 0.6.0 serial consoles, local source
+
+On 18 December 2026 the macOS Python 3.14.4 suite passed **280 tests and 7 subtests** in 61.66 seconds. The 50 serial cases cover discovery, unavailable or busy ports, form behaviour, profile changes and rollback, mixed encrypted workspaces, manual reconnect, partial writes and suppressed input replay. Simulated COM ports exercise Windows naming. A Mac-only pseudo-terminal test uses pySerial for input, output, reconnect and reopened recordings.
+
+The native macOS interface check used a disposable vault, a simulated adapter list and a local pseudo-terminal at 115200 baud. It exercised the 1100 × 720 vault, serial device editor, Quick Connect, applying a custom profile, refreshing the list without switching ports, terminal input and encrypted recording retrieval. Discovery also ran against the Mac OS port list without opening a hardware port.
+
+The Windows release check exercises the serial form at 125% scaling with simulated COM ports and inspects the packaged pySerial modules. The pseudo-terminal test is Mac-only. See the [0.6.0 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.6.0) for native Windows and package results. On each platform, verify the following with authorised physical equipment.
+
+1. Attach a Keyspan adapter and a direct USB console in turn. Check names, driver descriptions, refresh and the choice between two connected ports.
+2. Match the appliance's documented settings. Verify the prompt, keyboard, paste, flow control where supported, scrolling and the reopened recording.
+3. Test a busy port, unplug during output and reattach with a different port name. Confirm manual reconnect, no automatic selection and no replay. Reopen the workspace on the other platform and select its local port.
+
 ## 0.5.0 transfer queue and archive search
 
 On 15 December 2026 the expanded macOS source suite passed **230 tests and 7 subtests in 54.11 seconds**. The preceding full recheck also passed. Coverage includes multi-selection, per-file progress, cancellation and retry, approval on collisions, atomic no-replace downloads over loopback FTP and SFTP, and cancellable search across encrypted recordings with edited text, Unicode and navigation beyond the first page. The native 1100×720 Mac check used simulated queue progress and synthetic encrypted recordings. The stable release notes link the Windows and cross-platform verification runs for the published commit.

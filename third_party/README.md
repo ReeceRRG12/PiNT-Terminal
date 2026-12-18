@@ -1,11 +1,11 @@
 # Third-party notices
 
-PiNT Terminal 0.5.0 includes the following runtime software.
+PiNT Terminal 0.6.0 includes the following runtime software.
 The upstream copyright and licence texts are in `licenses/`.
 
 - CPython: 3.14.4 on macOS and 3.14.8 on Windows.
 - Qt, PySide6 Essentials and shiboken6: 6.12.0.
-- AsyncSSH, telnetlib3, cryptography, cffi, pycparser, pyte, wcwidth and typing_extensions.
+- AsyncSSH, telnetlib3, pySerial, cryptography, cffi, pycparser, pyte, wcwidth and typing_extensions.
 - Windows terminal support: blessed, jinxed and ansicon.
 - The PyInstaller bootloader and runtime hooks, including their distribution exception.
 - Native libraries included with the Python runtime, with separate notices where platform versions differ.
@@ -17,7 +17,8 @@ project or source URLs, and notice files. It is the component index for this rel
 also retains notices for platform-specific Qt code. `common-licences.json` indexes
 the full licence texts referenced by those attributions.
 
-The Python package notices were copied from the installed runtime distributions.
+The Python package notices came from the installed runtime distributions
+and the [pySerial 3.5 source licence](https://github.com/pyserial/pyserial/blob/v3.5/LICENSE.txt).
 The Qt and PySide licence texts were obtained from their official source
 repositories at tag `v6.12.0`. Qt attribution copyright and licence blocks were
 retained from the official Qt 6.12.0 documentation, with their source links.

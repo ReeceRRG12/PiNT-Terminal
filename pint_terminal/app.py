@@ -24,8 +24,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
-from .models import Group, Host
-from .dialogs import GroupDialog, HostDialog
+from .models import SERIAL_FLOW_CONTROL, Group, Host
+from .dialogs import GroupDialog, HostDialog, SerialQuickConnectDialog
 from .vault import Workspace
 from .recordings import RecordStore
 from .recording_view import RecordingView
@@ -98,7 +98,7 @@ class Welcome(QDialog):
         layout.addLayout(brand())
         layout.addSpacing(12)
         layout.addWidget(label("Choose a workspace", "title"))
-        intro = label("SSH, Telnet and file transfer in one place.\nYour connections and recordings stay encrypted on your device.", "muted")
+        intro = label("SSH, Telnet, serial consoles and file transfer.\nYour connections and recordings stay encrypted on your device.", "muted")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         layout.addSpacing(12)
@@ -199,6 +199,8 @@ class SessionPane(QWidget):
         controls = QHBoxLayout()
         controls.setContentsMargins(12, 8, 12, 8)
         self.state = label("Ready", "muted")
+        if host.protocol == "serial":
+            self.state.setWordWrap(True)
         controls.addWidget(self.state)
         controls.addStretch()
         controls.addWidget(label("●  Encrypted recording", "eyebrow"))
@@ -209,7 +211,8 @@ class SessionPane(QWidget):
         controls.addWidget(self.reconnect_button)
         controls.addWidget(self.disconnect_button)
         layout.addLayout(controls)
-        self.terminal = TerminalWidget(main.store, self.session_id)
+        # Buffered console output must never send terminal replies to a newly opened port.
+        self.terminal = TerminalWidget(main.store, self.session_id, automatic_replies=host.protocol != "serial")
         self.terminal.failed.connect(self.recording_failed)
         self.terminal.find_requested.connect(self.show_find)
         self.find_bar = QWidget()
@@ -331,6 +334,8 @@ class SessionPane(QWidget):
     def status_changed(self, status):
         if self.closed_record:
             return
+        if self.host.protocol == "serial" and status == "Connected":
+            self.state.setToolTip(f"{self.host.address} • {self.host.baud_rate} baud • {self.host.serial_format}")
         self.state.setText(self.recording_error or status)
         self.terminal.set_connected(status.lower() == "connected")
         try:
@@ -524,7 +529,10 @@ class MainWindow(QMainWindow):
 
     def make_hosts_page(self):
         self.host_count = label("", "muted")
+        self.serial_button = button("Serial quick connect", self.serial_quick_connect, glyph="serial")
+        self.serial_button.setToolTip("Open a local console without saving a device")
         layout = self.page("Device vault", self.host_count, actions=[
+            self.serial_button,
             button("New group", self.new_group, glyph="new_folder"),
             button("New device", self.new_host, True, glyph="plus"),
         ])
@@ -538,13 +546,13 @@ class MainWindow(QMainWindow):
         self.search = QLineEdit()
         self.search_action = self.search.addAction(icon("search"), QLineEdit.LeadingPosition)
         self.search_action.triggered.connect(self.search.setFocus)
-        self.search.setPlaceholderText("Search groups, devices, addresses or tags")
+        self.search.setPlaceholderText("Search groups, devices, addresses, protocols or tags")
         self.search.setAccessibleName("Search vault")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter_hosts)
         browse_layout.addWidget(self.search)
         self.host_tree = QTreeWidget()
-        self.host_tree.setHeaderLabels(["GROUP / DEVICE", "ADDRESS", "PROTOCOL"])
+        self.host_tree.setHeaderLabels(["GROUP / DEVICE", "ADDRESS / PORT", "PROTOCOL"])
         self.host_tree.setAccessibleName("Vault groups and devices")
         self.host_tree.setRootIsDecorated(True)
         self.host_tree.setIndentation(19)
@@ -660,7 +668,8 @@ class MainWindow(QMainWindow):
         selected_item = None
         for group in sorted(self.workspace.groups, key=lambda g: g.name.casefold()):
             members = [h for h in self.workspace.hosts if h.group == group.name]
-            matches = [h for h in members if not query or query in " ".join([h.name, h.address, h.group, h.tags]).casefold()]
+            matches = [h for h in members if not query or query in " ".join(
+                [h.name, h.address, h.group, h.tags, h.protocol]).casefold()]
             if query and query not in group.name.casefold() and not matches:
                 continue
             count = f"{len(matches)} of {len(members)}" if len(matches) != len(members) else str(len(members))
@@ -685,7 +694,10 @@ class MainWindow(QMainWindow):
                 child.setSizeHint(0, QSize(0, 44))
                 child.setData(0, Qt.UserRole, host.id)
                 child.setData(0, Qt.UserRole + 1, "host")
-                source = "Group credentials" if host.inherit_credentials else "Custom credentials"
+                if host.protocol == "serial":
+                    source = f"{host.baud_rate} baud • {host.serial_format}"
+                else:
+                    source = "Group credentials" if host.inherit_credentials else "Custom credentials"
                 child.setToolTip(0, f"{host.name}\n{source}")
                 item.addChild(child)
                 first_device = first_device or child
@@ -728,6 +740,15 @@ class MainWindow(QMainWindow):
         title = host.name if host else group.name
         self.detail_title.setText(self.detail_title.fontMetrics().elidedText(title, Qt.ElideRight, 176))
         self.detail_title.setToolTip(f"<qt>{escape(title)}</qt>")
+        if host and host.protocol == "serial":
+            self.connect_button.setText("Connect")
+            self.detail_body.setHtml(detail_rows([
+                ("SERIAL CONSOLE", [("Group", host.group), ("Port", host.address),
+                                    ("Baud rate", host.baud_rate), ("Format", host.serial_format),
+                                    ("Flow control", SERIAL_FLOW_CONTROL[host.flow_control]),
+                                    ("Tags", host.tags or "None")]),
+            ], "Log in at the console if prompted. Reconnect manually after checking the port."))
+            return
         effective = self.workspace.resolve_host(host) if host else group
         credentials = [
             ("Username", effective.username or "Not set"),
@@ -751,9 +772,13 @@ class MainWindow(QMainWindow):
             self.connect_button.setText("Browse files" if host.protocol in ("ftp", "sftp") else "Connect")
         else:
             inherited = sum(h.inherit_credentials for h in members)
+            consoles = sum(h.protocol == "serial" for h in members)
+            counts = [("Total", len(members)), ("Using group defaults", inherited),
+                      ("Custom credentials", len(members) - inherited - consoles)]
+            if consoles:
+                counts.append(("Serial consoles", consoles))
             sections = [
-                ("DEVICES", [("Total", len(members)), ("Using group defaults", inherited),
-                             ("Custom credentials", len(members) - inherited)]),
+                ("DEVICES", counts),
                 ("GROUP DEFAULTS", credentials),
             ]
             note = "Changes apply to new sessions and file transfers. Open sessions keep their credentials."
@@ -833,7 +858,8 @@ class MainWindow(QMainWindow):
             group = self.new_group()
             if group is None:
                 return
-        dialog = HostDialog(self, groups=self.workspace.groups, selected_group=group.name if group else None)
+        dialog = HostDialog(self, groups=self.workspace.groups, selected_group=group.name if group else None,
+                            workspace=self.workspace)
         if dialog.exec() == QDialog.Accepted:
             self.workspace.hosts.append(dialog.result_host)
             try:
@@ -851,7 +877,7 @@ class MainWindow(QMainWindow):
         host = self.selected_host()
         if not host:
             return
-        dialog = HostDialog(self, host, groups=self.workspace.groups)
+        dialog = HostDialog(self, host, groups=self.workspace.groups, workspace=self.workspace)
         if dialog.exec() == QDialog.Accepted:
             index = self.workspace.hosts.index(host)
             self.workspace.hosts[index] = dialog.result_host
@@ -890,7 +916,7 @@ class MainWindow(QMainWindow):
         empty.setSpacing(12)
         empty.addStretch()
         empty.addWidget(label("No open sessions", "section"), alignment=Qt.AlignCenter)
-        empty.addWidget(label("Choose an SSH or Telnet device in the vault to connect.", "muted"), alignment=Qt.AlignCenter)
+        empty.addWidget(label("Choose an SSH, Telnet or serial device in the vault to connect.", "muted"), alignment=Qt.AlignCenter)
         empty.addWidget(button("Open vault", lambda: self.show_page(0), True, glyph="vault"), alignment=Qt.AlignCenter)
         empty.addStretch()
         layout.addWidget(self.session_empty, 1)
@@ -905,6 +931,15 @@ class MainWindow(QMainWindow):
         self.session_empty.setVisible(index < 0)
         self.session_tabs.setVisible(index >= 0)
 
+    def serial_quick_connect(self):
+        if self.demo:
+            QMessageBox.information(self, "Demo workspace", "Open a real workspace to connect a serial console.")
+            return
+        dialog = SerialQuickConnectDialog(self, workspace=self.workspace)
+        if dialog.exec() == QDialog.Accepted:
+            self.open_terminal(dialog.result_host)
+        dialog.deleteLater()
+
     def connect_selected(self):
         host = self.selected_host()
         if not host:
@@ -917,10 +952,15 @@ class MainWindow(QMainWindow):
             self.show_page(3)
             self.list_remote()
             return
+        self.open_terminal(host)
+
+    def open_terminal(self, host):
         try:
             pane = SessionPane(self, host)
             self.sessions.append(pane)
             index = self.session_tabs.addTab(pane, host.name)
+            if host.protocol == "serial":
+                self.session_tabs.setTabToolTip(index, f"{host.address} • {host.baud_rate} baud • {host.serial_format}")
             self.session_tabs.setCurrentIndex(index)
             self.show_page(1)
             pane.terminal.setFocus()

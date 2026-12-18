@@ -350,6 +350,53 @@ def native_v050(window, app, folder):
     print("Native v0.5 schemes, motion, archive search, Back, file selection and queue controls passed", flush=True)
 
 
+def native_v060(app, folder):
+    """Exercise Quick Connect in isolation, without opening any hardware."""
+    from unittest.mock import patch
+    from PySide6.QtWidgets import QDialog, QDialogButtonBox
+    from pint_terminal import dialogs
+    from pint_terminal.vault import Workspace
+
+    path = Path(folder) / "Serial test.pint"
+    password = "synthetic-serial-passphrase"
+    ports = [("COM12", "Keyspan USB Serial Port")]
+    with patch.object(dialogs, "list_serial_ports", return_value=ports):
+        dialog = dialogs.SerialQuickConnectDialog(workspace=Workspace.create(path, password))
+        dialog.show()
+        app.processEvents()
+        assert not dialog.serial_port.currentText()
+        dialog.serial_port.setCurrentIndex(0)
+        dialog.profile.setCurrentText("115200 8N1")
+        assert dialog.baud_rate.currentText() == "115200"
+        ports.insert(0, ("COM3", "USB console"))
+        dialog.refresh_ports.click()
+        assert dialog.serial_port.count() == 2 and dialog.serial_port.currentText() == "COM12"
+        dialog.baud_rate.setEditText("57600")
+        dialog.parity.setCurrentText("Even")
+        assert dialog.profile.currentText() == "Manual"
+        with patch.object(dialogs.QInputDialog, "getText", return_value=("Lab console", True)):
+            dialog.save_profile_button.click()
+        assert dialog.profile.currentText() == "Lab console"
+        app.processEvents()
+        assert dialog.grab().save(str(EVIDENCE / "serial-quick-connect.png"))
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Cancel).click()
+        assert dialog.result() == QDialog.Rejected and dialog.result_host is None
+
+        workspace = Workspace.open(path, password)
+        assert not workspace.hosts
+        reopened = dialogs.SerialQuickConnectDialog(workspace=workspace)
+        reopened.show()
+        app.processEvents()
+        reopened.profile.setCurrentText("Lab console")
+        assert not reopened.serial_port.currentText()
+        reopened.serial_port.setCurrentIndex(0)
+        reopened.connect_button.click()  # Only returns a host to the caller.
+        host = reopened.result_host
+        assert reopened.result() == QDialog.Accepted and host.address == "COM3"
+        assert host.baud_rate == 57600 and host.serial_format == "8E1"
+    print("Native v0.6 serial quick connect, simulated COM refresh, profile persistence and cancel passed", flush=True)
+
+
 def native_ui():
     import asyncssh
     from PySide6.QtCore import QTimer
@@ -415,6 +462,7 @@ def native_ui():
         assert captured and window.known_hosts_path.read_bytes() == previous
         native_v040(window, app, folder)
         native_v050(window, app, folder)
+        native_v060(app, folder)
         assert window.close()
         app.processEvents()
     print("Native Windows password controls and changed-key prompt passed at 125% scaling", flush=True)
@@ -427,6 +475,12 @@ def verify_executable(exe):
     from PyInstaller.archive.readers import CArchiveReader
     from PyInstaller.utils.win32.versioninfo import read_version_info_from_executable
     packed = CArchiveReader(str(exe))
+    pyz = packed.open_embedded_archive("PYZ.pyz")
+    serial_modules = {"serial", "serial.serialutil", "serial.serialwin32", "serial.win32",
+                      "serial.tools.list_ports", "serial.tools.list_ports_common", "serial.tools.list_ports_windows",
+                      "pint_terminal.serial_ports", "pint_terminal.serial_profiles"}
+    assert serial_modules <= set(pyz.toc), serial_modules - set(pyz.toc)
+    assert importlib.metadata.version("pyserial") in pyz.extract("serial").co_consts
     members = {name.replace("\\", "/"): name for name in packed.toc}
     for directory in (ROOT / "third_party", ROOT / "pint_terminal/assets"):
         for source in directory.rglob("*"):
@@ -467,7 +521,7 @@ def verify_executable(exe):
         pe.close()
     version = str(read_version_info_from_executable(str(exe)))
     assert VERSION in version
-    return {"executable_machine": "AMD64", "icon_frames": count,
+    return {"executable_machine": "AMD64", "icon_frames": count, "serial_modules": sorted(serial_modules),
             "runtime_libraries": {path.name: digest(path) for path in runtime_files}, "version_resource": version}
 
 
@@ -530,7 +584,7 @@ def main():
                "machine": platform.machine(), "python": sys.version, "runtime": runtime,
                "bytes": exe.stat().st_size, "sha256": checksum, "source_sha256": before,
                "native_isolated_exe_pages": list(range(5)), "native_scaled_forms": True,
-               "native_v040_controls": True, "native_v050_controls": True, **checks}
+               "native_v040_controls": True, "native_v050_controls": True, "native_v060_controls": True, **checks}
     (EVIDENCE / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
     print(json.dumps({key: receipt[key] for key in ("passed", "version", "commit", "bytes", "sha256")}), flush=True)
 

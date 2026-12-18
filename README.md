@@ -1,19 +1,19 @@
 # PiNT Terminal
 
-PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH and Telnet sessions, encrypted recordings, a device vault and file transfers into one workspace.
+PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
-**Version 0.5.0** introduces a redesigned interface, four colour schemes, optional animations, a multi-file transfer queue and search across recordings.
+**Version 0.6.0** adds serial quick connect, reusable line settings and saved serial devices.
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.5.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.5.0).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.6.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.6.0).
 
-- **macOS Apple Silicon:** open `PiNT-Terminal-0.5.0-macOS-arm64.dmg`, drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows:** download and run `PiNT-Terminal-0.5.0-Windows-x64.exe`. This is a self-contained executable; Python and a separate runtime folder are not required. Release builds use a Windows x64 runner with the verified Python and dependency versions.
+- **macOS Apple Silicon** · Open [PiNT-Terminal-0.6.0-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.6.0/PiNT-Terminal-0.6.0-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows x64** · Download and run [PiNT-Terminal-0.6.0-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.6.0/PiNT-Terminal-0.6.0-Windows-x64.exe). This standalone executable includes Python and its runtime.
 
 Windows is unsigned; macOS uses a local development signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
-Existing devices keep their saved credentials when upgraded. An encrypted copy of an older vault is saved before its first format upgrade. Upgraded vaults require 0.2.0 or later; see **First use** for details and rollback instructions.
+Existing devices keep their saved credentials when upgraded. Workspaces containing saved serial devices require 0.6.0 or later. Export a backup before adding a serial device if you need to return to an older app.
 
 ## Run
 
@@ -45,6 +45,22 @@ For a disposable visual preview with example hosts and no network connections:
 python -m pint_terminal --demo
 ```
 
+## Serial consoles in 0.6.0
+
+For a one-off connection, plug in the USB console cable or USB-to-serial adapter. Open an unlocked workspace and choose **Serial quick connect** at the top of **Vault**. No group or saved device is required.
+
+1. Choose the local **Serial port**. Use **Refresh** if you plugged the adapter in after opening the form. Look for a name such as `/dev/cu.usbserial-…` on macOS or `COM7` on Windows. If the port is missing, check the cable, the operating system's device list and the manufacturer's driver.
+2. Select a **Profile** or adjust the baud rate, data bits, parity, stop bits and flow control. You can type a custom baud rate if the adapter supports it.
+3. Choose **Connect**. Press Return if the console is waiting for input. Login is interactive. PiNT records console output in the encrypted workspace, including any input echoed by the appliance.
+
+The [Ruckus ICX 7150 USB-C](https://docs.ruckusnetworks.com/prod/ruckus-docs/icx7150-installguide/%24/Establishingafirst-timeconnectiontotheconsoleportGUID-9FB7FB94-16E9-4FB8-8BBB-8B1BDD9B7E797en-US) and [Cisco Catalyst 9300 USB](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst9300/hardware/install/b_c9300_hig/Configuring-a-switch.html) profiles use the documented defaults of 9600 baud, 8 data bits, no parity, 1 stop bit (8N1) and no flow control. The Keyspan profile is a 9600 8N1 starting point. Match the appliance at the far end of the adapter. Generic 38400 and 115200 8N1 profiles are also available.
+
+Use **Save as…** beside **Profile** to name and save the five settings, even with no adapter connected. Profiles move with your encrypted workspace. Select the local port separately each time. To update a custom profile, save under its existing name and confirm replacement. The bin button removes a custom profile. Built-in profiles are read-only.
+
+To remember the port as well, choose **New device** and set **Protocol** to **Serial**. Use a separate device if you want to keep the switch's SSH connection too. Each saved device keeps its own copy of the settings. Changing a profile leaves existing devices and open tabs unchanged.
+
+Reconnect is manual because a port name can be reassigned. Check the adapter before reconnecting. If the name changes, edit the device and open a new tab, or start another quick connection. PiNT opens only ports reported by the operating system, sends no stored credentials and does not replay keystrokes. Serial sessions use UTF-8 text and leave automatic terminal status replies off.
+
 ## Appearance and navigation in 0.5.0
 
 Open **Settings** at the foot of the sidebar, or press **Cmd+,** on macOS or **Ctrl+,** on Windows. Pick **PiNT Midnight**, **Iris**, **Ember** or **Daylight** to update the interface and open terminals immediately. **Reduce motion** switches off the moving navigation marker and animated vault expansion. Where Qt provides a system preference, PiNT uses it until you make a choice.
@@ -69,7 +85,7 @@ Search is literal and case-insensitive. PiNT reads encrypted recordings in batch
 
 ## Included
 
-- A searchable vault of groups and devices, with SSH, Telnet, FTP and SFTP profiles and tags. Each group can store a standard username, password and SSH key path; individual devices can use their own credentials.
+- A searchable vault of groups and devices, with SSH, Telnet, Serial, FTP and SFTP profiles and tags. Each group can store a standard username, password and SSH key path for network devices.
 - Multiple terminal tabs with ANSI colour, cursor movement, alternate screens, keyboard input, selection, copy and paste.
 - Disk-backed terminal scrollback with no fixed historical row limit. Only the active screen and visible historical rows are kept by the renderer. Available disk space is the practical limit.
 - Encrypted output recordings which remain readable after disconnecting or restarting the application. Raw transcripts can be exported explicitly.
@@ -84,8 +100,8 @@ Search is literal and case-insensitive. PiNT reads encrypted recordings in batch
 ## First use
 
 1. Create an encrypted workspace and choose a passphrase of at least 12 characters.
-2. In **Vault**, choose **New group** for a site or project and set its default credentials. Select the group and choose **Add device to group**, then enter the device's hostname/IP, protocol and port.
-3. New devices select **Use group credentials**. To override the defaults, edit the device and choose **Custom credentials**. Select a device and connect. For the first SSH/SFTP connection, verify the fingerprint before approving its key. Telnet login remains interactive.
+2. For a one-off console use **Serial quick connect**. To save a device, choose **New group** for a site or project, then **Add device to group**. Choose the protocol and enter the network or serial details.
+3. New network devices select **Use group credentials**. To override the defaults, edit the device and choose **Custom credentials**. Select a device and connect. For the first SSH/SFTP connection, verify the fingerprint before approving its key. Telnet and serial login remain interactive.
 4. Revisit completed output under **Recordings**. It is paginated by received chunks; the readable view interprets backspaces, carriage returns and line-editing controls, and hides formatting/control strings. Export retains the original text stream and control sequences.
 5. Use **Export workspace** to create a `.pintbundle`. Import it on another device using the same passphrase.
 
@@ -126,7 +142,8 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 - The terminal is based on pyte with additional alternate-screen and history handling. It is not a full xterm implementation. Mouse reporting, complex IME behaviour, terminal graphics and full Unicode/reflow compatibility are not claimed.
 - The recording reader is a paged CLI transcript, not a full-screen or timed replay. Page boundaries may repeat the unfinished line as context. Backward navigation reconstructs prior control state and can be slower on very large recordings. Preview lines are bounded to 16,384 display columns and 64 code points per cell; omitted text is marked explicitly, while raw output remains intact. Find and Copy use this readable representation. Retention controls and recording deletion remain pending.
 - Reconnect creates a fresh remote session. It cannot restore a lost shell process; use a remote multiplexer when that is required. Telnet cannot reliably distinguish logout from a dropped TCP connection, so automatic reconnect is a per-profile choice.
-- SSH MFA prompts, encrypted private-key passphrase prompts, a shared identity/keychain UI, jump hosts, forwarding, snippets, split panes and serial connections are pending.
+- Serial profiles depend on the operating system exposing a serial port. Tests use virtual or simulated ports. Physical USB adapters and specific appliances still need hardware checks.
+- SSH MFA prompts, encrypted private-key passphrase prompts, a shared identity/keychain UI, jump hosts, forwarding, snippets and split panes are pending.
 - The queue runs serially and is not saved across launches. New batch downloads use a hard link to prevent replacing a file created during transfer. On volumes without hard-link support, use single-file Save As. Remote rename/delete UI, recursive transfers, resumable transfers and FTPS are pending. SFTP operations have a 120-second cap; FTP sockets have a 30-second timeout. Cancelled uploads may leave an incomplete remote file.
 - TFTP currently supports octet-mode downloads with 512-byte blocks, retries and concurrent clients. It has no upload mode or negotiated block-size support. Serving a LAN requires selecting its interface address and allowing appropriate UDP traffic. The app does not request elevation for UDP 69.
 - Automatic vault locking, passphrase rotation, multi-instance editing protection, signed installers and update delivery are pending.
@@ -137,19 +154,19 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.5.0 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.6.0 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.
 
 Tests use temporary workspaces and local loopback servers, with no production-device access. Qt tests run offscreen. Build on each target operating system; PyInstaller is not a cross-compiler. Build from the saved specification to retain the app identifier and version metadata. The macOS development bundle is not a notarised distribution release. [GitHub verification passed on macOS and Windows with Python 3.12](https://github.com/ReeceRRG12/PiNT-Terminal/actions/runs/40095170700) for the initial beta source.
 
-`requirements-verified-macos.txt` and `requirements-verified-windows.txt` record the installed test environments, including optional packages; they are evidence, not cross-platform lockfiles. `pyproject.toml` defines the application dependencies. The runtime uses Qt Essentials and does not require a browser engine.
+`requirements-verified-macos.txt` and `requirements-verified-windows.txt` list platform-specific pins, including optional packages. See the platform acceptance record for completed checks. `pyproject.toml` defines the application dependencies. The runtime uses Qt Essentials and does not require a browser engine.
 
 Planned work and platform verification are recorded in [the backlog](docs/BACKLOG.md) and [platform acceptance](docs/PLATFORM_ACCEPTANCE.md).
 
 ## Implementation references
 
-The native shell uses [Qt for Python](https://doc.qt.io/qtforpython-6/), networking uses [AsyncSSH](https://asyncssh.readthedocs.io/en/latest/) and [telnetlib3](https://telnetlib3.readthedocs.io/), and terminal parsing builds on [pyte](https://pyte.readthedocs.io/en/latest/api.html). These components retain their respective licences. PiNT styling was checked against the existing PiNT Desktop theme.
+The native shell uses [Qt for Python](https://doc.qt.io/qtforpython-6/). Networking uses [AsyncSSH](https://asyncssh.readthedocs.io/en/latest/) and [telnetlib3](https://telnetlib3.readthedocs.io/). Local console access uses [pySerial](https://pyserial.readthedocs.io/en/stable/pyserial_api.html) and its [port discovery tools](https://pyserial.readthedocs.io/en/stable/tools.html). Terminal parsing builds on [pyte](https://pyte.readthedocs.io/en/latest/api.html). These components retain their respective licences. PiNT styling was checked against the existing PiNT Desktop theme.
 
 [Third-party runtime notices](third_party/README.md) are included in the source and packaged downloads. They do not assign a licence to PiNT Terminal's own code.

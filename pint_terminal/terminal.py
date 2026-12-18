@@ -314,7 +314,7 @@ class TerminalWidget(QAbstractScrollArea):
     find_requested = Signal()
     find_status = Signal(str)
 
-    def __init__(self, store, session_id: str, parent=None):
+    def __init__(self, store, session_id: str, parent=None, *, automatic_replies=True):
         super().__init__(parent)
         self.store, self.session_id = store, session_id
         self._history_count = store.line_count(session_id)
@@ -338,7 +338,8 @@ class TerminalWidget(QAbstractScrollArea):
         self._cell_height = max(1, metrics.height() + 2)
         self._ascent = metrics.ascent() + 1
         self._padding = 8
-        self.screen = DiskScreen(80, 24, self._append_line, self.input_ready.emit)
+        reply = self.input_ready.emit if automatic_replies else lambda _: None
+        self.screen = DiskScreen(80, 24, self._append_line, reply)
         self.stream = TerminalStream(self.screen)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)

@@ -38,6 +38,23 @@
     ]
   },
   {
+    "name": "pyserial",
+    "version": "3.5",
+    "platforms": [
+      "macOS",
+      "Windows"
+    ],
+    "source_urls": [
+      "https://github.com/pyserial/pyserial/tree/v3.5",
+      "https://pyserial.readthedocs.io/"
+    ],
+    "package_url": "https://pypi.org/project/pyserial/3.5/",
+    "license": "BSD-3-Clause",
+    "notice_files": [
+      "licenses/pyserial/LICENSE.txt"
+    ]
+  },
+  {
     "name": "cryptography",
     "version": "50.0.2",
     "platforms": [
