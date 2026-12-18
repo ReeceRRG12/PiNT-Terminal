@@ -35,7 +35,8 @@ version_info = VSVersionInfo(
 a = Analysis(
     ['run.py'],
     pathex=[], binaries=[],
-    datas=[(str(Path(SPECPATH) / 'third_party'), 'third_party'),
+    datas=[(str(Path(SPECPATH) / 'LICENSE'), '.'),
+           (str(Path(SPECPATH) / 'third_party'), 'third_party'),
            (str(assets_path), 'pint_terminal/assets')],
     hiddenimports=collect_submodules('pyte'),
     hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=[],

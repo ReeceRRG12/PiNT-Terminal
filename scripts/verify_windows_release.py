@@ -55,7 +55,7 @@ def check_runtime():
 
 
 def source_manifest():
-    paths = [ROOT / name for name in ("run.py", "pyproject.toml", "PiNT Terminal Windows.spec",
+    paths = [ROOT / name for name in ("LICENSE", "run.py", "pyproject.toml", "PiNT Terminal Windows.spec",
              "requirements-verified-windows.txt", ".github/workflows/release-windows.yml")]
     paths += [Path(__file__).resolve()]
     paths += list((ROOT / "pint_terminal").glob("*.py"))
@@ -482,6 +482,7 @@ def verify_executable(exe):
     assert serial_modules <= set(pyz.toc), serial_modules - set(pyz.toc)
     assert importlib.metadata.version("pyserial") in pyz.extract("serial").co_consts
     members = {name.replace("\\", "/"): name for name in packed.toc}
+    assert packed.extract(members["LICENSE"]) == (ROOT / "LICENSE").read_bytes()
     for directory in (ROOT / "third_party", ROOT / "pint_terminal/assets"):
         for source in directory.rglob("*"):
             if source.is_file():

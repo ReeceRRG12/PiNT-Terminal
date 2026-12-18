@@ -167,6 +167,10 @@ Planned work and platform verification are recorded in [the backlog](docs/BACKLO
 
 ## Implementation references
 
-The native shell uses [Qt for Python](https://doc.qt.io/qtforpython-6/). Networking uses [AsyncSSH](https://asyncssh.readthedocs.io/en/latest/) and [telnetlib3](https://telnetlib3.readthedocs.io/). Local console access uses [pySerial](https://pyserial.readthedocs.io/en/stable/pyserial_api.html) and its [port discovery tools](https://pyserial.readthedocs.io/en/stable/tools.html). Terminal parsing builds on [pyte](https://pyte.readthedocs.io/en/latest/api.html). These components retain their respective licences. PiNT styling was checked against the existing PiNT Desktop theme.
+The native shell uses [Qt for Python](https://doc.qt.io/qtforpython-6/). Networking uses [AsyncSSH](https://asyncssh.readthedocs.io/en/latest/) and [telnetlib3](https://telnetlib3.readthedocs.io/). Local console access uses [pySerial](https://pyserial.readthedocs.io/en/stable/pyserial_api.html) and its [port discovery tools](https://pyserial.readthedocs.io/en/stable/tools.html). Terminal parsing builds on [pyte](https://pyte.readthedocs.io/en/latest/api.html). PiNT styling was checked against the existing PiNT Desktop theme.
 
-[Third-party runtime notices](third_party/README.md) are included in the source and packaged downloads. They do not assign a licence to PiNT Terminal's own code.
+## Licence
+
+PiNT Terminal is available under the [MIT Licence](LICENSE). You can use, modify and redistribute it, including commercially. Keep the copyright and licence notices with any copy or substantial portion of the software.
+
+Third-party components retain their own licences. The source and packaged downloads include the [third-party notices](third_party/README.md).

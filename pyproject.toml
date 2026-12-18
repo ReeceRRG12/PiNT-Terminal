@@ -6,6 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "pint-terminal"
 version = "0.6.0"
 description = "PiNT desktop terminal, connection vault and network file tools"
+license = "MIT"
+license-files = ["LICENSE"]
 classifiers = ["Development Status :: 5 - Production/Stable"]
 requires-python = ">=3.11"
 dependencies = [
