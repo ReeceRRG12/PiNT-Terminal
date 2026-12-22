@@ -360,12 +360,12 @@
   },
   {
     "name": "zstd",
-    "version": "1.5.7",
+    "version": "1.6.0",
     "platforms": [
       "macOS"
     ],
     "source_urls": [
-      "https://github.com/facebook/zstd/tree/v1.5.7"
+      "https://github.com/facebook/zstd/tree/v1.6.0"
     ],
     "license": "BSD-3-Clause OR GPL-2.0-only",
     "notice_files": [
@@ -375,12 +375,12 @@
   },
   {
     "name": "liblzma (XZ Utils)",
-    "version": "5.8.3",
+    "version": "5.8.5",
     "platforms": [
       "macOS"
     ],
     "source_urls": [
-      "https://github.com/tukaani-project/xz/tree/v5.8.3"
+      "https://github.com/tukaani-project/xz/tree/v5.8.5"
     ],
     "license": "0BSD",
     "notice_files": [
@@ -470,7 +470,7 @@
   },
   {
     "name": "SQLite",
-    "version": "3.53.0",
+    "version": "3.55.0",
     "platforms": [
       "macOS"
     ],

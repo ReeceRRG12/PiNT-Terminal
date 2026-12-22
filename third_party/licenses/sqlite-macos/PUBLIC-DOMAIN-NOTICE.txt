@@ -1,4 +1,4 @@
-SQLite 3.53.0
+SQLite 3.55.0
 Source: https://www.sqlite.org/
 
 /*
