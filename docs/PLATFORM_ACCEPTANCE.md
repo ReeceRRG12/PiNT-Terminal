@@ -1,5 +1,18 @@
 # Platform acceptance
 
+## 0.7.1 bug fix release
+
+On 22 December 2026 the macOS Apple Silicon suite passed **379 tests and 24 subtests** with two Windows-only skips. The new regression tests cover each fix and fail against the 0.7.0 source.
+
+- **Terminal** · Vim 9.1, nano, less and top ran in local pseudo-terminals without errors. A loopback SSH session stayed connected after the Vim query that ended sessions in 0.7.0. Random control sequences are also tested.
+- **Transfers** · Loopback SFTP uploads and downloads ran past the time limit while data was moving. Stalled transfers still time out. Linked folders were opened over loopback SFTP. FTP links used a simulated client.
+- **Recordings** · 10,000 synthetic lines used 1.7 MB of stored scrollback, down from 123 MB. The 0.7.0 source imported and verified a workspace saved by the new code. Going back one page in a 5 MB recording fell from 3.4 seconds to 0.08 seconds.
+- **Simulated input** · Option characters and trackpad scrolling used synthetic Qt events. The Windows TFTP socket errors were simulated on macOS.
+
+The Windows release workflow runs the suite on x64, repeats the native checks at 125% scaling and verifies the standalone EXE on all five demo pages. See the [0.7.1 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.1) for the Windows and package results.
+
+Physical keyboards, trackpads, serial adapters and network devices were not tested. The macOS accessibility issue described under 0.7.0 remains.
+
 ## 0.7.0 stable release checks
 
 On 18 December 2026 the macOS Apple Silicon release suite passed **360 tests and 7 subtests** with two Windows-only skips. Native checks covered all four colour schemes, Settings, a simulated future release, progress and manual installation guidance. The 0.7.0 app queried GitHub and correctly skipped the older release. The DMG passed image verification, a read-only mount and strict signature validation of a copy. All five demo pages launched. The packaged Python modules matched the source, and the bundle included Qt Network, the native TLS plug-in, the MIT licence and third-party notices.

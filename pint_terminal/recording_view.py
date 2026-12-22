@@ -61,6 +61,7 @@ class RecordingView(QPlainTextEdit):
         self.all_selected = False
         self._task = None
         self._selecting = False
+        self._page_states = {}
         self._timer = QTimer(self)
         self._timer.setInterval(0)
         self._timer.timeout.connect(self._advance)
@@ -68,9 +69,39 @@ class RecordingView(QPlainTextEdit):
 
     def set_record(self, store, session_id, offset, count):
         self.cancel_operation()
+        if (store, session_id) != (self.store, self.session_id):
+            self._page_states = {}
         self.store, self.session_id = store, session_id
         self.offset, self.count = offset, count
         self.all_selected = False
+
+    @property
+    def busy(self):
+        return self._task is not None
+
+    def render_page(self, offset):
+        """Render one page, resuming from the nearest earlier page already seen.
+
+        An unfinished line or control sequence can cross a page boundary, so a
+        page cannot be rendered alone. Recorded output is only ever appended,
+        which keeps saved states valid.
+        """
+        start = max((page for page in self._page_states if page <= offset), default=0)
+        renderer = self._page_states[start].copy() if start in self._page_states else TranscriptRenderer()
+        for page in range(start, offset, 100):
+            for chunk in self.store.read_output(self.session_id, page, min(100, offset - page)):
+                renderer.feed(chunk)
+                renderer.drain()
+            self._page_states[page + 100] = renderer.copy()
+        output = []
+        chunks = self.store.read_output(self.session_id, offset, 100)
+        for chunk in chunks:
+            renderer.feed(chunk)
+            output.append(renderer.drain())
+        output.append(renderer.current_line)
+        if len(chunks) == 100:
+            self._page_states[offset + 100] = renderer
+        return "".join(output)
 
     def cancel_operation(self):
         self._timer.stop()
@@ -134,6 +165,7 @@ class RecordingView(QPlainTextEdit):
         candidate = fallback = None
         for offset in range(0, count, 100):
             completed = []
+            self._page_states.setdefault(offset, renderer.copy())
             for chunk in self.store.read_output(self.session_id, offset, min(100, count - offset)):
                 renderer.feed(chunk)
                 completed.append(renderer.drain())

@@ -12,7 +12,7 @@ import queue
 import sys
 import tempfile
 
-from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSettings, QSize, QUrl, QItemSelectionModel
+from PySide6.QtCore import Qt, QThread, Signal, QSignalBlocker, QTimer, QSettings, QSize, QUrl, QItemSelectionModel
 from PySide6.QtGui import QFont, QCloseEvent, QAction, QKeySequence, QIcon, QDesktopServices, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QLineEdit,
@@ -29,7 +29,6 @@ from .dialogs import GroupDialog, HostDialog, SerialQuickConnectDialog
 from .vault import Workspace
 from .recordings import RecordStore
 from .recording_view import RecordingView
-from .transcript import TranscriptRenderer
 from .terminal import TerminalWidget
 from .transport import ChangedHostKey, SessionWorker, replace_host_key, trust_host_key
 from .transfers import TransferClient, UnknownHostKey
@@ -375,7 +374,7 @@ class SessionPane(QWidget):
             self.main.store.finish_session(self.session_id, self.state.text())
         except Exception as exc:
             self.show_error(str(exc))
-        self.main.refresh_records()
+        self.main.session_recorded(self.session_id)
 
     def recording_failed(self, error):
         if self.closed_record:
@@ -647,12 +646,17 @@ class MainWindow(QMainWindow):
     def refresh_hosts(self):
         self.filter_hosts()
         current_id = self.transfer_hosts.currentData()
-        self.transfer_hosts.clear()
-        for host in sorted(self.workspace.hosts, key=lambda h: (h.group.casefold(), h.name.casefold())):
-            if host.protocol in ("ssh", "sftp", "ftp"):
-                self.transfer_hosts.addItem(f"{host.group} / {host.name}  /  {'FTP' if host.protocol == 'ftp' else 'SFTP'}", host.id)
-        if self.transfer_hosts.findData(current_id) >= 0:
-            self.transfer_hosts.setCurrentIndex(self.transfer_hosts.findData(current_id))
+        # Rebuilding the list must not look like choosing another device. That
+        # would reset the remote folder and skip any queued transfers.
+        with QSignalBlocker(self.transfer_hosts):
+            self.transfer_hosts.clear()
+            for host in sorted(self.workspace.hosts, key=lambda h: (h.group.casefold(), h.name.casefold())):
+                if host.protocol in ("ssh", "sftp", "ftp"):
+                    self.transfer_hosts.addItem(f"{host.group} / {host.name}  /  {'FTP' if host.protocol == 'ftp' else 'SFTP'}", host.id)
+            if self.transfer_hosts.findData(current_id) >= 0:
+                self.transfer_hosts.setCurrentIndex(self.transfer_hosts.findData(current_id))
+        if self.transfer_target() != self._transfer_target:
+            self.reset_remote()
 
     def filter_hosts(self, *_):
         query = self.search.text().strip().casefold()
@@ -1074,6 +1078,7 @@ class MainWindow(QMainWindow):
         self.archive_timer = QTimer(self)
         self.archive_timer.timeout.connect(self.advance_archive_search)
         self.archive_task = None
+        self.archive_sessions = []
         self.archive_results = table(["DEVICE", "STARTED", "FIRST MATCH"])
         for column, width in enumerate([180, 200]):
             self.archive_results.horizontalHeader().setSectionResizeMode(column, QHeaderView.Interactive)
@@ -1137,9 +1142,6 @@ class MainWindow(QMainWindow):
         row.addWidget(button("Refresh", self.refresh_records, glyph="refresh"))
         layout.addLayout(row)
         self.record_offset = 0
-        self._record_session_id = None
-        self._record_renderer = None
-        self._record_next_offset = 0
 
     def cancel_archive_search(self):
         self.archive_timer.stop()
@@ -1174,10 +1176,13 @@ class MainWindow(QMainWindow):
         self.records.hide()
         self.archive_results.show()
         self.archive_query.setFocus()
-        sessions = [self.records.item(row, 0).data(Qt.UserRole) for row in range(self.records.rowCount())]
-        self.archive_task = RecordingView.search_archive(self.store, sessions, query)
+        # Sessions can start or end during a search, so do not rely on list rows.
+        self.archive_sessions = [
+            (self.records.item(row, 0).data(Qt.UserRole), self.records.item(row, 0).text(), self.records.item(row, 2).text())
+            for row in range(self.records.rowCount())]
+        self.archive_task = RecordingView.search_archive(self.store, [item[0] for item in self.archive_sessions], query)
         self.archive_button.setText("Stop")
-        self.archive_status.setText(f"Searching 0 of {len(sessions)}")
+        self.archive_status.setText(f"Searching 0 of {len(self.archive_sessions)}")
         self.archive_timer.start(0)
 
     def advance_archive_search(self):
@@ -1197,23 +1202,22 @@ class MainWindow(QMainWindow):
             return
         if result is None:
             return
-        row, snippet = result
-        self.archive_status.setText(f"Searching {row + 1} of {self.records.rowCount()}")
+        index, snippet = result
+        self.archive_status.setText(f"Searching {index + 1} of {len(self.archive_sessions)}")
         if snippet is not None:
-            device = self.records.item(row, 0)
-            started = self.records.item(row, 2)
-            put_row(self.archive_results, [device.text(), started.text(), snippet], row)
+            session_id, device, started = self.archive_sessions[index]
+            put_row(self.archive_results, [device, started, snippet], session_id)
             self.archive_results.item(self.archive_results.rowCount() - 1, 2).setToolTip(
                 f"<qt>{escape(snippet)}</qt>")
 
     def open_archive_result(self):
-        row = selected_data(self.archive_results)
-        if row is None:
+        session_id = selected_data(self.archive_results)
+        if session_id is None:
             return
-        if self.records.currentRow() == row:
+        if selected_data(self.records) == session_id:
             self.read_record()
         else:
-            self.records.selectRow(row)
+            self.select_record(session_id)
         self.record_find.setText(self.archive_query.text())
         self.record_find_bar.show()
         self.find_record()
@@ -1233,7 +1237,6 @@ class MainWindow(QMainWindow):
 
     def show_record_match(self, offset, text, start, end):
         self.record_offset = offset
-        self._record_renderer = None
         self.record_view.show_match(offset, text, start, end)
         count = self.store.output_count(selected_data(self.records))
         self.record_position.setText(f"{offset + 1}–{min(count, offset + 100)} / {count} chunks")
@@ -1241,21 +1244,48 @@ class MainWindow(QMainWindow):
         self.record_next.setEnabled(offset + 100 < count)
 
     def refresh_records(self):
-        if not hasattr(self, "records"):
-            return
         self.reset_archive()
+        self.update_record_rows()
+        if selected_data(self.records) is not None:
+            self.reload_record()
+        elif self.records.rowCount():
+            self.records.selectRow(0)
+
+    def session_recorded(self, session_id):
+        """Show a session that ended without disturbing any other reading or search."""
+        self.update_record_rows()
         selected = selected_data(self.records)
-        self.records.setRowCount(0)
+        if selected is None and self.archive_results.isHidden() and self.records.rowCount():
+            self.records.selectRow(0)
+        elif selected == session_id and not self.record_view.busy:
+            self.reload_record()
+
+    def update_record_rows(self):
+        selected = selected_data(self.records)
         try:
-            for record in self.store.list_sessions():
-                started = datetime.fromisoformat(record["started"]).astimezone().strftime("%d %b %Y  %H:%M:%S")
-                put_row(self.records, [record["name"], record["protocol"].upper(), started, record["status"]], record["id"])
-                if record["id"] == selected:
-                    self.records.selectRow(self.records.rowCount() - 1)
-            if selected is None and self.records.rowCount():
-                self.records.selectRow(0)
+            records = self.store.list_sessions()
+            with QSignalBlocker(self.records):
+                self.records.setRowCount(0)
+                for record in records:
+                    started = datetime.fromisoformat(record["started"]).astimezone().strftime("%d %b %Y  %H:%M:%S")
+                    put_row(self.records, [record["name"], record["protocol"].upper(), started, record["status"]], record["id"])
+                if selected is not None:
+                    self.select_record(selected)
         except Exception as exc:
             self.statusBar().showMessage("Could not read recordings: " + str(exc))
+
+    def select_record(self, session_id):
+        for row in range(self.records.rowCount()):
+            if self.records.item(row, 0).data(Qt.UserRole) == session_id:
+                self.records.selectRow(row)
+                return
+
+    def reload_record(self):
+        """Read the current page again, keeping its position."""
+        bar = self.record_view.verticalScrollBar()
+        position = bar.value()
+        self.read_record_page(0)
+        bar.setValue(position)
 
     def read_record(self):
         self.record_offset = 0
@@ -1270,39 +1300,16 @@ class MainWindow(QMainWindow):
             self.record_position.clear()
             self.record_prev.setEnabled(False)
             self.record_next.setEnabled(False)
-            self._record_session_id = None
-            self._record_renderer = None
-            self._record_next_offset = 0
             return
         try:
             count = self.store.output_count(session_id)
             self.record_offset = max(0, min(max(0, ((count - 1) // 100) * 100), self.record_offset + direction * 100))
             self.record_view.set_record(self.store, session_id, self.record_offset, count)
-            if (self._record_renderer is None or self._record_session_id != session_id
-                    or self._record_next_offset > self.record_offset):
-                self._record_renderer = TranscriptRenderer()
-                self._record_next_offset = 0
-                self._record_session_id = session_id
-            renderer = self._record_renderer
-            # Reconstruct control/unfinished-line state when navigating backwards.
-            # Discard completed prefix lines instead of retaining the whole archive.
-            for offset in range(self._record_next_offset, self.record_offset, 100):
-                for chunk in self.store.read_output(session_id, offset, min(100, self.record_offset - offset)):
-                    renderer.feed(chunk)
-                    renderer.drain()
-            chunks = self.store.read_output(session_id, self.record_offset, 100)
-            output = []
-            for chunk in chunks:
-                renderer.feed(chunk)
-                output.append(renderer.drain())
-            output.append(renderer.current_line)
-            self._record_next_offset = self.record_offset + len(chunks)
-            self.record_view.setPlainText("".join(output))
+            self.record_view.setPlainText(self.record_view.render_page(self.record_offset))
             self.record_position.setText(f"{self.record_offset + 1 if count else 0}–{min(count, self.record_offset + 100)} / {count} chunks")
             self.record_prev.setEnabled(self.record_offset > 0)
             self.record_next.setEnabled(self.record_offset + 100 < count)
         except Exception as exc:
-            self._record_renderer = None
             QMessageBox.warning(self, "Recording", str(exc))
 
     def export_record(self):
@@ -1323,6 +1330,7 @@ class MainWindow(QMainWindow):
 
     def make_transfer_page(self):
         layout = self.page("File transfer", "Select multiple files with Shift or " + ("Cmd" if sys.platform == "darwin" else "Ctrl") + " to queue uploads or downloads.")
+        self._transfer_target = None
         self.local_folder = None
         self.local_history = []
         self.remote_history = []
@@ -1430,6 +1438,7 @@ class MainWindow(QMainWindow):
         return files
 
     def reset_remote(self, *_):
+        self._transfer_target = self.transfer_target()
         self.remote_files.setRowCount(0)
         self.remote_location.setText(".")
         self.remote_path = "."
@@ -1461,8 +1470,9 @@ class MainWindow(QMainWindow):
                     continue
                 try:
                     metadata = entry.stat()
-                except FileNotFoundError:
-                    # Broken links or files removed during the scan.
+                except OSError:
+                    # Broken or looping links, denied entries and files removed
+                    # during the scan must not hide the rest of the folder.
                     continue
                 entries.append(dict(name=entry.name, is_dir=entry.is_dir(),
                                     size=metadata.st_size, modified=metadata.st_mtime, data=str(entry)))
@@ -1551,6 +1561,14 @@ class MainWindow(QMainWindow):
     def transfer_host(self):
         host_id = self.transfer_hosts.currentData()
         return next((h for h in self.workspace.hosts if h.id == host_id), None)
+
+    def transfer_target(self):
+        """Copy the connection details in use, to detect a later change to them."""
+        host = self.transfer_host()
+        try:
+            return self.workspace.resolve_host(host) if host else None
+        except ValueError:
+            return None
 
     def run_transfer(self, operation, completed, description):
         host = self.transfer_host()

@@ -117,7 +117,15 @@ class TFTPServer:
                 packet, peer = self._socket.recvfrom(2048)
             except socket.timeout:
                 continue
-            except (OSError, AttributeError):
+            except ConnectionResetError:
+                # Windows reports a reply sent to a closed client port here.
+                continue
+            except (OSError, AttributeError) as exc:
+                if self._stop.is_set():
+                    return
+                if getattr(exc, "winerror", None) == 10040:
+                    continue  # Windows rejects a datagram larger than the buffer.
+                self._event(f"TFTP listener failed: {exc}. Stop and start the host again.")
                 return
             if len(packet) < 2:
                 continue

@@ -76,3 +76,38 @@ def test_tftp_retries_same_block_and_stops(tftp):
     assert second == first and peer == repeated_peer
     server.stop()
     assert not server._clients
+
+
+@pytest.mark.parametrize("error", [ConnectionResetError(10054, "reset"), OSError(10040, "too large")])
+def test_tftp_keeps_listening_after_windows_datagram_errors(tftp, error):
+    server, sock, root = tftp
+    (root / "file").write_bytes(b"payload")
+    if not isinstance(error, ConnectionResetError):
+        error.winerror = 10040
+    real, raised = server._socket, []
+
+    class WindowsSocket:
+        def recvfrom(self, size):
+            if not raised:
+                raised.append(True)
+                raise error
+            return real.recvfrom(size)
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    server._socket = WindowsSocket()
+    deadline = time.monotonic() + 2
+    while not raised and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert raised
+    assert request(sock, server, "file")[0] == struct.pack("!HH", 3, 1) + b"payload"
+
+
+def test_tftp_reports_a_failed_listener(tftp):
+    server, _sock, _root = tftp
+    events = []
+    server.on_event = events.append
+    server._socket.close()
+    server._thread.join(2)
+    assert not server._thread.is_alive()
+    assert "TFTP listener failed" in events[0]

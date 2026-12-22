@@ -5,7 +5,6 @@ from __future__ import annotations
 from copy import deepcopy
 from contextlib import nullcontext
 from collections import defaultdict
-import math
 import re
 import sys
 from typing import Callable
@@ -191,12 +190,38 @@ class DiskScreen(pyte.Screen):
 class TerminalStream(pyte.Stream):
     csi = dict(pyte.Stream.csi, S="scroll_up", T="scroll_down")
     events = pyte.Stream.events | {"scroll_up", "scroll_down"}
+    _CSI = re.compile(r"(?:\x1b\[|\x9b)(\??)([0-9;]*)([@-~])")
 
     def __init__(self, *args, **kwargs):
         self._control_state = "text"
         self._control_buffer = ""
         self._control_discard = False
         super().__init__(*args, **kwargs)
+
+    @classmethod
+    def _supported_csi(cls, sequence):
+        """Reduce a complete CSI sequence to one that pyte can execute safely.
+
+        pyte ignores most prefixes, then calls the handler for the final letter
+        with every parameter. Queries such as Vim's CSI ? 4 m would raise there,
+        and CSI > 4 ; 2 m would turn on underlining.
+        """
+        # Control characters inside a sequence take effect before it does.
+        controls = "".join(char for char in sequence[1:] if char < " ")
+        match = cls._CSI.fullmatch("".join(char for char in sequence if char >= " " or char == "\x1b"))
+        if match is None:
+            return controls
+        private, text, command = match.groups()
+        if private and command not in "hlJK":
+            return controls
+        params = text.split(";")
+        if command == "T" and len(params) > 1:
+            return controls  # xterm mouse tracking, not a scroll.
+        if command in "JK" and int(params[0] or 0) > (3 if command == "J" else 2):
+            return controls
+        if command not in "hlm":
+            params = params[:2 if command in "Hfr" else 1]
+        return f"{controls}\x1b[{private}{';'.join(params)}{command}"
 
     def feed(self, data):
         """Bound incomplete remote control strings across arbitrary read chunks.
@@ -246,7 +271,7 @@ class TerminalStream(pyte.Stream):
                     complete, self._control_discard = True, True
             if complete:
                 if not self._control_discard:
-                    output.append(self._control_buffer)
+                    output.append(self._supported_csi(self._control_buffer) if state == "csi" else self._control_buffer)
                 self._control_state, self._control_buffer = "text", ""
                 self._control_discard = False
         if output:
@@ -304,7 +329,9 @@ def key_sequence(event: QKeyEvent, application_cursor=False) -> str:
         control_keys = {Qt.Key.Key_Space: "\0", Qt.Key.Key_At: "\0", Qt.Key.Key_BracketLeft: "\x1b", Qt.Key.Key_Backslash: "\x1c", Qt.Key.Key_BracketRight: "\x1d", Qt.Key.Key_AsciiCircum: "\x1e", Qt.Key.Key_Underscore: "\x1f"}
         return control_keys.get(key, "")
     text = event.text()
-    return ("\x1b" if alt else "") + text if text else ""
+    # Option types layout characters on macOS, such as # on a UK keyboard.
+    meta = alt and sys.platform != "darwin"
+    return ("\x1b" if meta else "") + text if text else ""
 
 
 class TerminalWidget(QAbstractScrollArea):
@@ -322,6 +349,7 @@ class TerminalWidget(QAbstractScrollArea):
         self._selection_start = self._selection_end = None
         self._top_line = 0
         self._logical_maximum = 0
+        self._wheel_rows = 0.0
         self._last_error = None
         self._find_query = ""
         self._find_match = None
@@ -578,6 +606,8 @@ class TerminalWidget(QAbstractScrollArea):
         if not text:
             return
         if self.screen.bracketed_paste:
+            # Clipboard text must not be able to end the paste and run as input.
+            text = re.sub("[\x1b\x9b]", "", text)
             text = "\x1b[200~" + text + "\x1b[201~"
         else:
             text = text.replace("\n", "\r")
@@ -769,7 +799,10 @@ class TerminalWidget(QAbstractScrollArea):
         steps = event.angleDelta().y() / 120
         if not steps and event.pixelDelta().y():
             steps = event.pixelDelta().y() / self._cell_height
-        self.scroll_to_line(self._top_line - math.ceil(steps * 3))
+        # Trackpads send many small steps. Carry the fraction of a row forward.
+        rows = self._wheel_rows + steps * 3
+        self._wheel_rows = rows - int(rows)
+        self.scroll_to_line(self._top_line - int(rows))
         event.accept()
 
     def contextMenuEvent(self, event):

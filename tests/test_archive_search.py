@@ -89,3 +89,57 @@ def test_stop_requery_refresh_and_close(archive):
     window.search_archive()
     window.close()
     assert not window.archive_timer.isActive()
+
+
+def test_another_session_ending_keeps_the_open_page_and_search(archive):
+    app, window, sessions = archive
+    window.select_record(sessions[0])
+    window.read_record_page(1)
+    page = window.record_view.toPlainText()
+    assert window.record_offset == 100
+    window.store.finish_session(sessions[1], "Disconnected")
+    window.session_recorded(sessions[1])
+    assert window.record_offset == 100
+    assert window.record_view.toPlainText() == page
+    assert selected_data(window.records) == sessions[0]
+    assert "Disconnected" in [window.records.item(row, 3).text() for row in range(window.records.rowCount())]
+    # Its own final output appears without leaving the page.
+    window.store.append_output(sessions[0], " final output")
+    window.session_recorded(sessions[0])
+    assert window.record_offset == 100
+    assert window.record_view.toPlainText().endswith("final output")
+
+    window.archive_query.setText("target.*")
+    window.search_archive()
+    app.processEvents()
+    # A new session changes the row order while the search is running.
+    latest = window.store.start_session(window.workspace.hosts[3])
+    window.session_recorded(latest)
+    drain(app, window)
+    assert window.archive_results.rowCount() == 2
+    assert selected_data(window.records) is None
+    for row in range(2):
+        window.archive_results.selectRow(row)
+        drain(app, window)
+        assert selected_data(window.records) == selected_data(window.archive_results)
+        assert window.record_view.textCursor().selectedText().lower() == "target.*"
+    window.session_recorded(latest)
+    assert window.archive_results.rowCount() == 2 and window.archive_results.isVisible()
+
+
+def test_first_recording_is_selected_when_its_session_ends(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(Path, "home", classmethod(lambda _: tmp_path))
+    window = MainWindow(demo_workspace(tmp_path), demo=True)
+    try:
+        window.show_page(2)
+        assert selected_data(window.records) is None
+        session = window.store.start_session(window.workspace.hosts[0])
+        window.store.append_output(session, "first output")
+        window.session_recorded(session)
+        assert selected_data(window.records) == session
+        assert window.record_view.toPlainText() == "first output"
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()

@@ -104,6 +104,27 @@ def test_recordings_persist_encrypt_and_page(tmp_path, host):
         assert value.encode() not in raw
 
 
+def test_history_rows_are_compact_and_keep_every_cell(tmp_path, host):
+    plain = dict(fg="default", bg="default", bold=False, italics=False, underscore=False,
+                 strikethrough=False, reverse=False, blink=False)
+    row = [dict(plain, data=char) for char in "Gi1/0/1  connected  "]
+    row += [dict(plain, data=char, fg="green", bold=True) for char in "up"]
+    # A wide character occupies two cells, and a combined one has two code points.
+    row += [dict(plain, data=data) for data in ("界", "", "e\u0301", "x")]
+    earlier = [{"data": "a", "fg": "red"}, {"data": "b"}]
+    path, key = tmp_path / "recordings.sqlite", os.urandom(32)
+    with RecordStore(path, key) as store:
+        session_id = store.start_session(host)
+        for cells in (row, [], earlier):
+            store.append_line(session_id, cells)
+        # Rows written by 0.7.0 and earlier hold one full object per cell.
+        store._append("lines", session_id, row)
+        assert store.read_lines(session_id, 0, 10) == [row, [], earlier, row]
+        store.verify()
+        sizes = [size for size, in store._connection.execute("SELECT length(payload) FROM lines ORDER BY position")]
+    assert sizes[0] * 10 < sizes[3]
+
+
 def test_recordings_wrong_key_and_modified_ciphertext_fail(tmp_path, host):
     path, key = tmp_path / "recordings.sqlite", os.urandom(32)
     with RecordStore(path, key) as store:

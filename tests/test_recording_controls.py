@@ -122,6 +122,41 @@ def test_cancelled_search_and_copy_do_not_update_other_session(view):
     assert widget.toPlainText() == "new session"
 
 
+def test_pages_resume_from_saved_state_in_either_direction(view):
+    app, widget, store, session = view
+    with store.transaction():
+        for index in range(1000):
+            # Lines and control sequences deliberately cross page boundaries.
+            store.append_output(session, f"start {index} \x1b[3" if index % 2 else f"2mtail {index}\r\n")
+    expected = {}
+    for offset in range(0, 1000, 100):
+        fresh = RecordingView()
+        fresh.set_record(store, session, 0, 1000)
+        expected[offset] = fresh.render_page(offset)
+        fresh.deleteLater()
+    reads = []
+    original = store.read_output
+    def read(sid, offset, limit):
+        reads.append(offset)
+        return original(sid, offset, limit)
+    store.read_output = read
+    widget.set_record(store, session, 900, 1000)
+    assert widget.render_page(900) == expected[900]
+    for offset in (800, 700, 100, 200, 0):
+        reads.clear()
+        assert widget.render_page(offset) == expected[offset]
+        assert reads == [offset]
+    # A search has passed the pages before its match, so Next is immediate.
+    widget.set_record(store, store.start_session(Host(name="New", address="192.0.2.2")), 0, 0)
+    assert widget.render_page(0) == ""
+    widget.set_record(store, session, 0, 1000)
+    widget.find_text("tail 850")
+    finish(app, widget)
+    reads.clear()
+    assert widget.render_page(900) == expected[900]
+    assert reads == [800, 900]
+
+
 def test_native_find_and_select_all_shortcuts(view):
     _app, widget, _store, _session = view
     requested = []

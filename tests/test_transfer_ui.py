@@ -452,3 +452,51 @@ def test_batch_download_checks_names_collisions_and_retry(transfer_window, monke
     assert calls == [("./b.cfg", False), ("./a.cfg", True)]
     assert questions == [QMessageBox.No, QMessageBox.No]
     assert not warnings
+
+
+def test_vault_edits_only_reset_the_device_they_change(transfer_window, monkeypatch):
+    window, _app, local, warnings = transfer_window
+    # If this test fails, closing must not wait for an answer about the queue.
+    monkeypatch.setattr(QMessageBox, "information", lambda *_: None)
+    callbacks = []
+    monkeypatch.setattr(window, "run_transfer", lambda _op, done, _text: callbacks.append(done))
+    second = local.with_name("second.bin")
+    second.write_bytes(b"second")
+    window.remote_location.setText("/flash")
+    window.list_remote()
+    callbacks.pop()([dict(name="old.cfg", is_dir=False)])
+    window.list_local()
+    select_files(window.local_files, local.name, second.name)
+    window.upload_file()
+    callbacks.pop()(None)
+    # Adding or editing another device leaves the browser and queue alone.
+    other = Host(name="A switch", address="192.0.2.20", protocol="sftp")
+    window.workspace.hosts.insert(0, other)
+    window.workspace.save()
+    window.refresh_hosts()
+    assert window.transfer_host().name == "Files"
+    assert window.remote_location.text() == "/flash"
+    assert window.remote_files.rowCount() == 1
+    while callbacks:
+        callbacks.pop()(None)
+    assert [item.state for item in window.file_queue.entries] == ["Complete", "Complete"]
+    # A new address could be a different machine, so its old listing must go.
+    window.workspace.hosts[1].address = "192.0.2.30"
+    window.refresh_hosts()
+    assert window.remote_location.text() == "."
+    assert window.remote_host_id is None and window.remote_files.rowCount() == 0
+    assert not warnings
+
+
+def test_unreadable_local_entry_does_not_hide_the_folder(transfer_window):
+    window, _app, local, _warnings = transfer_window
+    folder = local.parent / "configs"
+    folder.mkdir()
+    (folder / "good.cfg").write_text("good")
+    try:
+        (folder / "loop").symlink_to("loop")
+    except OSError:
+        pytest.skip("Symlinks unavailable on this platform")
+    window.visit_local(folder)
+    assert window.local_folder == folder.resolve()
+    assert [window.local_files.item(row, 0).text() for row in range(window.local_files.rowCount())] == ["..", "good.cfg"]

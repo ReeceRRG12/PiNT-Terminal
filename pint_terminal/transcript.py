@@ -6,6 +6,8 @@ controls affect the unfinished line; completed lines are retained in time order.
 
 from __future__ import annotations
 
+from copy import copy
+
 from wcwidth import wcwidth
 
 
@@ -33,6 +35,13 @@ class TranscriptRenderer:
         self._control = ""
         self._discard_control = False
         self._string_is_osc = False
+
+    def copy(self) -> TranscriptRenderer:
+        """Take a snapshot from which rendering can resume later."""
+        result = copy(self)
+        result._cells = self._cells[:]
+        result._completed = self._completed[:]
+        return result
 
     @property
     def current_line(self) -> str:

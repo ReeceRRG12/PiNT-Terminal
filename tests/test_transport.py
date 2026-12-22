@@ -232,3 +232,16 @@ async def test_normal_logout_does_not_reconnect_and_fatal_error_is_retained(tmp_
     worker._session = bad_key
     await worker._run_sessions()
     assert "Changed identity" in worker._final_status
+
+
+@pytest.mark.asyncio
+async def test_connection_timeout_is_explained(tmp_path):
+    worker = SessionWorker(Host(name="Test", address="192.0.2.1", auto_reconnect=False), tmp_path / "known_hosts")
+    errors = []
+    worker.error.connect(errors.append)
+    async def unanswered():
+        raise TimeoutError
+    worker._session = unanswered
+    await worker._run_sessions()
+    assert errors == ["The connection timed out."]
+    assert worker._final_status == "Disconnected: The connection timed out."

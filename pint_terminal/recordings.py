@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -46,12 +47,52 @@ PRAGMA user_version=1;
 """
 
 
+_CELL_DEFAULTS = {
+    "fg": "default", "bg": "default", "bold": False, "italics": False, "underscore": False,
+    "strikethrough": False, "reverse": False, "blink": False,
+}
+_CELL_KEYS = {"data", *_CELL_DEFAULTS}
+
+
 class RecordingError(RuntimeError):
     """Recording failed or an encrypted recording could not be authenticated."""
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _pack_cells(cells: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Store neighbouring cells of one style as a run, without default attributes.
+
+    The result is still a list of objects, so earlier versions can verify and
+    import it. Cells with any other fields are stored unchanged.
+    """
+    def style(cell):
+        if cell.keys() != _CELL_KEYS:
+            return None
+        return {key: cell[key] for key, default in _CELL_DEFAULTS.items() if cell[key] != default}
+
+    result = []
+    for attributes, group in groupby(cells, key=style):
+        if attributes is None:
+            result.extend(group)
+            continue
+        run = [cell["data"] for cell in group]
+        # Wide and combined characters need one entry per cell to keep columns.
+        result.append({"run": "".join(run) if all(len(data) == 1 for data in run) else run, **attributes})
+    return result
+
+
+def _unpack_cells(stored: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cells = []
+    for entry in stored:
+        if "run" in entry:
+            attributes = {key: entry.get(key, default) for key, default in _CELL_DEFAULTS.items()}
+            cells.extend({"data": data, **attributes} for data in entry["run"])
+        else:
+            cells.append(entry)
+    return cells
 
 
 class RecordStore:
@@ -266,10 +307,10 @@ class RecordStore:
     def append_line(self, session_id: str, cells: list[dict[str, Any]]) -> None:
         if not isinstance(cells, list) or any(not isinstance(cell, dict) for cell in cells):
             raise ValueError("A history line must be a list of cell objects.")
-        self._append("lines", session_id, cells)
+        self._append("lines", session_id, _pack_cells(cells))
 
     def read_lines(self, session_id: str, start: int, limit: int) -> list[list[dict[str, Any]]]:
-        return self._read("lines", session_id, start, limit)
+        return [_unpack_cells(line) for line in self._read("lines", session_id, start, limit)]
 
     def verify(self) -> None:
         """Authenticate a portable database without loading its history into memory."""

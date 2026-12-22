@@ -5,6 +5,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import asyncssh
@@ -289,6 +290,107 @@ async def test_interrupted_sftp_download_preserves_existing_file(tmp_path, inter
         await asyncio.gather(task, return_exceptions=True)
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_sftp_timeout_measures_stalls_rather_than_total_time(tmp_path):
+    root = tmp_path / "server"
+    root.mkdir()
+    content = os.urandom(256 * 1024 * 8)
+    (root / "firmware.bin").write_bytes(content)
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    class Server(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            return False
+    class SteadySFTP(asyncssh.SFTPServer):
+        async def read(self, file_obj, offset, size):
+            await asyncio.sleep(0.2)
+            return super().read(file_obj, offset, size)
+        async def write(self, file_obj, offset, data):
+            await asyncio.sleep(0.2)
+            return super().write(file_obj, offset, data)
+    server = await asyncssh.create_server(Server, "127.0.0.1", 0, server_host_keys=[key],
+                     sftp_factory=lambda channel: SteadySFTP(channel, chroot=str(root)))
+    host = Host(name="SFTP", address="127.0.0.1", protocol="sftp", port=server.get_port())
+    known = tmp_path / "known_hosts"
+    trust_host_key(host, known, key.export_public_key().decode())
+    def transfer():
+        durations = []
+        with TransferClient(host, known) as client:
+            client.timeout = 1
+            for operation in (lambda: client.download("firmware.bin", tmp_path / "copy.bin"),
+                              lambda: client.upload(tmp_path / "copy.bin", "uploaded.bin")):
+                started = time.monotonic()
+                operation()
+                durations.append(time.monotonic() - started)
+        return durations
+    try:
+        durations = await asyncio.wait_for(asyncio.to_thread(transfer), 30)
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert min(durations) > 1, durations
+    assert (root / "uploaded.bin").read_bytes() == content
+
+
+def test_sftp_connection_timeout_is_not_reported_as_a_stall(tmp_path, monkeypatch):
+    async def unanswered(*_args):
+        raise TimeoutError
+    monkeypatch.setattr("pint_terminal.transfers.connect_ssh", unanswered)
+    with pytest.raises(TimeoutError, match="^The connection timed out.$"):
+        with TransferClient(Host(name="SFTP", address="192.0.2.1", protocol="sftp"), tmp_path / "known"):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_sftp_linked_folders_can_be_opened(tmp_path):
+    root = tmp_path / "server"
+    (root / "folder").mkdir(parents=True)
+    (root / "folder" / "inside.cfg").write_text("inside")
+    (root / "image.bin").write_bytes(b"x" * 500)
+    try:
+        for name, target in (("to-folder", "folder"), ("to-file", "image.bin"), ("broken", "missing"), ("loop", "loop")):
+            (root / name).symlink_to(target)
+    except OSError:
+        pytest.skip("Symlinks unavailable on this platform")
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    class Server(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            return False
+    server = await asyncssh.create_server(Server, "127.0.0.1", 0, server_host_keys=[key],
+                     sftp_factory=lambda channel: asyncssh.SFTPServer(channel, chroot=str(root)))
+    host = Host(name="SFTP", address="127.0.0.1", protocol="sftp", port=server.get_port())
+    known = tmp_path / "known_hosts"
+    trust_host_key(host, known, key.export_public_key().decode())
+    def browse():
+        with TransferClient(host, known) as client:
+            return client.listdir("."), client.listdir("./to-folder")
+    try:
+        entries, inside = await asyncio.wait_for(asyncio.to_thread(browse), 10)
+    finally:
+        server.close()
+        await server.wait_closed()
+    folders = {entry["name"]: entry["is_dir"] for entry in entries}
+    assert folders == {"folder": True, "to-folder": True, "image.bin": False, "to-file": False, "broken": False, "loop": False}
+    assert next(entry["size"] for entry in entries if entry["name"] == "to-file") == 500
+    assert [entry["name"] for entry in inside] == ["inside.cfg"]
+
+
+def test_ftp_linked_folders_can_be_opened(tmp_path):
+    visited = []
+    class FTP:
+        def mlsd(self, _path):
+            return [(name, {"type": "OS.unix=slink:/target"}) for name in ("folder", "file")]
+        def pwd(self):
+            return "/start"
+        def cwd(self, path):
+            visited.append(path)
+            if path == "/data/file":
+                raise ftplib.error_perm("550 Not a directory")
+    client = TransferClient(Host(name="FTP", address="127.0.0.1", protocol="ftp"), tmp_path / "known")
+    client._ftp = FTP()
+    assert {entry["name"]: entry["is_dir"] for entry in client.listdir("/data")} == {"folder": True, "file": False}
+    assert visited == ["/data/folder", "/start", "/data/file"]
 
 
 def test_cancel_ftp_download_preserves_existing_file(tmp_path):

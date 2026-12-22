@@ -224,6 +224,11 @@ async def connect_ssh(host, known_hosts_path):
         raise
 
 
+def error_text(exc):
+    """Some errors, including connection timeouts, carry no message of their own."""
+    return str(exc) or ("The connection timed out." if isinstance(exc, TimeoutError) else type(exc).__name__)
+
+
 class _SerialWriter:
     """Bound input at the GUI boundary, with a fresh buffer for each port open."""
 
@@ -333,8 +338,8 @@ class SessionWorker(QThread):
                 self.error.emit(str(exc))
                 return
             except Exception as exc:
-                self._final_status = f"Disconnected: {exc}"
-                self.error.emit(str(exc))
+                self._final_status = f"Disconnected: {error_text(exc)}"
+                self.error.emit(error_text(exc))
             finally:
                 self._writer = None
                 if self._connection:

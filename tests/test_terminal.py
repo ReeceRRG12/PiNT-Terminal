@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import sqlite3
 import sys
 import tempfile
@@ -10,8 +11,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeyEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication
 
 from pint_terminal.terminal import DiskScreen, TerminalStream, TerminalWidget, key_sequence
@@ -342,7 +343,10 @@ class TerminalTests(unittest.TestCase):
             option = Qt.KeyboardModifier.AltModifier
             self.assertEqual(key_sequence(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_C, control, "\x03")), "\x03")
             self.assertEqual(key_sequence(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Q, control | option, "@")), "\x11")
-            self.assertEqual(key_sequence(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_E, option, "é")), "\x1bé")
+            for key, text in ((Qt.Key.Key_NumberSign, "#"), (Qt.Key.Key_2, "€"), (Qt.Key.Key_E, "é")):
+                self.assertEqual(key_sequence(QKeyEvent(QEvent.Type.KeyPress, key, option, text)), text)
+            self.assertEqual(key_sequence(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Left, option)), "\x1b[1;3D")
+            self.assertEqual(key_sequence(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, option)), "\x1b\x7f")
 
     def test_row_navigation_is_not_capped_by_qt_integer_range(self):
         self.widget._history_count = 3_000_000_000
@@ -409,6 +413,65 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.widget.screen.title, "title")
         self.assertEqual(self.widget.screen.buffer[0][9].fg, "red")
         self.assertEqual(replies, ["\x1b[1;11R"])
+
+    def test_unsupported_sequences_neither_fail_nor_change_the_screen(self):
+        errors, replies = [], []
+        self.widget.failed.connect(errors.append)
+        self.widget.input_ready.connect(replies.append)
+        # Includes the queries Vim 9.1 sends on opening and closing a file.
+        for sequence in ("\x1b[?4m", "\x1b[>4;2m", "\x1b[>4;m", "\x1b[>c", "\x1b[=c", "\x1b[?6n", "\x1b[?1r",
+                         "\x1b[1;1;1;1;1T", "\x1b[9K", "\x1b[9J", "\x1b[2 q", "\x1b[?2026$p",
+                         "\x1b[38:2::1:2:3m", "\x9b?4m"):
+            with self.subTest(sequence=sequence):
+                self.widget.feed("\x1bcA" + sequence + "B")
+                self.assertEqual(errors, [])
+                self.assertEqual(self.widget.screen.display[0].rstrip(), "AB")
+                self.assertEqual(self.widget.screen.buffer[0][1], self.widget.screen.buffer[0][0]._replace(data="B"))
+        self.assertEqual(replies, [])
+
+    def test_supported_sequences_keep_working_with_extra_parameters_and_controls(self):
+        self.widget.feed("abcdef\x1b[1;1;9HX\x1b[2;7CY")
+        self.assertEqual(self.widget.screen.display[0].rstrip(), "XbcYef")
+        # A carriage return inside a sequence is executed before the sequence.
+        self.widget.feed("\x1b[1\rCZ")
+        self.assertEqual(self.widget.screen.display[0].rstrip(), "XZcYef")
+
+    def test_random_control_sequences_never_stop_the_terminal(self):
+        errors = []
+        self.widget.failed.connect(errors.append)
+        source = random.Random(7)
+        for _ in range(4000):
+            params = ";".join(source.choice(["", "0", "1", "2", "5", "40", "99999"]) for _ in range(source.randrange(5)))
+            sequence = "\x1b[" + source.choice(["", "", "?", ">", "="]) + params + chr(source.randrange(0x40, 0x7F))
+            self.widget.feed("x界\r\n" + sequence)
+            self.assertEqual(errors, [], repr(sequence))
+
+    def test_pasted_text_cannot_end_a_bracketed_paste(self):
+        emitted = []
+        self.widget.input_ready.connect(emitted.append)
+        self.widget.set_connected(True)
+        self.widget.feed("\x1b[?2004h")
+        # Removing only the end marker would let this text form another one.
+        self.app.clipboard().setText("safe\x1b[20\x1b[201~1~\nreload\n")
+        self.widget.paste()
+        self.assertEqual(emitted[-1].count("\x1b"), 2)
+        self.assertTrue(emitted[-1].startswith("\x1b[200~safe"))
+        self.assertTrue(emitted[-1].endswith("reload\n\x1b[201~"))
+
+    def test_small_wheel_steps_scroll_equally_in_both_directions(self):
+        self.widget.resize(500, 250)
+        self.widget.feed("row\r\n" * 400)
+        def scroll(delta, count):
+            self.widget.scroll_to_line(200)
+            for _ in range(count):
+                self.widget.wheelEvent(QWheelEvent(
+                    QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, delta), Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.ScrollUpdate, False))
+            return self.widget._top_line - 200
+        for delta, count, rows in ((120, 1, 3), (8, 15, 3), (30, 8, 6)):
+            with self.subTest(delta=delta):
+                self.assertEqual(scroll(delta, count), -rows)
+                self.assertEqual(scroll(-delta, count), rows)
 
     def test_cursor_save_is_single_slot_and_can_be_restored_repeatedly(self):
         self.widget.feed("abc" + "\x1b7" * 5000)

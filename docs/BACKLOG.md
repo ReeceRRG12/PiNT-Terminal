@@ -4,6 +4,12 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.7.1 fixes the bugs found in a full code review, covering terminal control sequences, SFTP timeouts, macOS Option characters, recording size, recording navigation, the TFTP listener, linked folders and pasted text. Platform results are in `PLATFORM_ACCEPTANCE.md` and the release notes.
+
+Recordings made before 0.7.1 keep their original size. Compacting them needs a backup step and a tested migration.
+
+`MainWindow` holds most of the interface. Move each page into its own class, one at a time, with no change in behaviour.
+
 Version 0.7.0 adds optional launch checks, manual checks in Settings and verified downloads from GitHub Releases. Keep installation manual until publisher signing is available. Check future releases against both platform filenames, file sizes and SHA-256 values before publication.
 
 Reproduce and isolate the Qt Cocoa accessibility crash when a client first inspects the demo vault on macOS. The same failure was observed in the original 0.6.0 and the local update build. See `PLATFORM_ACCEPTANCE.md`.
@@ -22,7 +28,7 @@ Version 0.2.0 includes the group/device vault, shared group credentials and devi
 
 1. Complete extended interactive Windows acceptance: physical keyboard layouts, native clipboard, scaling and extracted-package launch on a conventional x64 PC. Automated suites and synthetic Mac/Windows workspace round trips now pass in the Parallels VM.
 2. Validate against representative SSH, Telnet, FTP and SFTP devices. Obtain explicit target details before connecting. Exercise a long command, network loss/recovery and intentional logout.
-3. Run representative interactive programs and 24-hour sessions with sustained output. Measure memory/disk growth and terminal correctness. Set a device/application compatibility matrix before expanding the emulator.
+3. Vim, nano, less and top open without errors in local macOS checks. Run more interactive programs and 24-hour sessions with sustained output. Measure memory/disk growth and terminal correctness. Set a device/application compatibility matrix before expanding the emulator.
 4. Exercise TFTP on a chosen LAN interface with a real switch, including its expected UDP port and file size.
 
 ## Replacement features

@@ -2,14 +2,14 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
-**Version 0.7.0** adds stable release checks and verified downloads in Settings. Launch checks are optional and off by default.
+**Version 0.7.1** is a bug fix release. Vim no longer ends a session, long SFTP transfers keep going while data is moving, and Option+3 types `#` on UK Mac keyboards. New recordings take much less disk space.
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.7.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.0).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.7.1](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.1).
 
-- **macOS Apple Silicon** · Open [PiNT-Terminal-0.7.0-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.0/PiNT-Terminal-0.7.0-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows x64** · Download and run [PiNT-Terminal-0.7.0-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.0/PiNT-Terminal-0.7.0-Windows-x64.exe). This standalone executable includes Python and its runtime.
+- **macOS Apple Silicon** · Open [PiNT-Terminal-0.7.1-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.1/PiNT-Terminal-0.7.1-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows x64** · Download and run [PiNT-Terminal-0.7.1-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.1/PiNT-Terminal-0.7.1-Windows-x64.exe). This standalone executable includes Python and its runtime.
 
 The Windows executable is unsigned. The Mac app uses an ad hoc signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
@@ -47,7 +47,7 @@ python -m pint_terminal --demo
 
 ## Application updates
 
-If you are running 0.6.0 or earlier, download 0.7.0 manually using the links above. From 0.7.0 onwards, PiNT can check for and download future stable versions.
+If you are running 0.6.0 or earlier, download the latest release manually using the links above. From 0.7.0 onwards, PiNT can check for and download stable versions.
 
 Open **Settings → Check for updates** to compare the installed version with the latest stable [GitHub release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest). If a newer compatible version is available, review its release notes and choose **Download update** or **Not now**.
 
@@ -119,7 +119,7 @@ Search is literal and case-insensitive. PiNT reads encrypted recordings in batch
 
 Use **Lock & close** to disconnect, save and close the application. Reopening requires the workspace passphrase. Window size and the selected section are restored. Saved profiles move between devices; live network connections and remote shell processes do not migrate.
 
-Use **Find** to search literal text without matching case. Enter finds the next match, Shift+Enter the previous match and Esc closes the search bar. Terminal search matches within rendered rows, including disk-backed history; alternate-screen applications search their current screen. Physical Ctrl+A and Ctrl+F on macOS remain available to the remote shell. **Select all** includes the full terminal buffer or the entire selected recording. Recording copy produces readable text across every page; **Export raw transcript** preserves the original control sequences. Search and recording copy run incrementally and can be cancelled; copying an entire transcript still requires enough memory for the clipboard text.
+Use **Find** to search literal text without matching case. Enter finds the next match, Shift+Enter the previous match and Esc closes the search bar. Terminal search matches within rendered rows, including disk-backed history; alternate-screen applications search their current screen. Physical Ctrl+A and Ctrl+F on macOS remain available to the remote shell. Option types the characters on your Mac keyboard layout, such as `#` on a UK keyboard, rather than acting as Meta. **Select all** includes the full terminal buffer or the entire selected recording. Recording copy produces readable text across every page; **Export raw transcript** preserves the original control sequences. Search and recording copy run incrementally and can be cancelled; copying an entire transcript still requires enough memory for the clipboard text.
 
 Uploads check the current destination before starting. A confirmed file conflict asks **Replace remote file?**, defaulting to **No**; new files do not show an overwrite warning. Failed checks prevent the upload. Directories, SFTP symbolic links and FTP links identified by the server are refused. SFTP uses exclusive creation for new files. FTP has no portable atomic create operation for a specified name, so another client creating a file after the final check can still cause a conflict. Older FTP servers may not identify links or supply modification dates; missing dates display **Unknown** and sort last.
 
@@ -151,12 +151,12 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 ## Current limits
 
 - Release validation covers macOS Apple Silicon and Windows x64, using synthetic workspaces and loopback services. The Windows release workflow pins the runtime to match the bundled notices and checks the standalone executable before upload. Native Windows ARM64, Intel macOS, conventional Windows x64 hardware and real network-device compatibility remain unverified. See `docs/PLATFORM_ACCEPTANCE.md` and the release notes for version-specific evidence.
-- The terminal is based on pyte with additional alternate-screen and history handling. It is not a full xterm implementation. Mouse reporting, complex IME behaviour, terminal graphics and full Unicode/reflow compatibility are not claimed.
-- The recording reader is a paged CLI transcript, not a full-screen or timed replay. Page boundaries may repeat the unfinished line as context. Backward navigation reconstructs prior control state and can be slower on very large recordings. Preview lines are bounded to 16,384 display columns and 64 code points per cell; omitted text is marked explicitly, while raw output remains intact. Find and Copy use this readable representation. Retention controls and recording deletion remain pending.
+- The terminal is based on pyte with additional alternate-screen and history handling. It is not a full xterm implementation, and ignores control sequences it does not support. Mouse reporting, complex IME behaviour, terminal graphics and full Unicode/reflow compatibility are not claimed.
+- The recording reader is a paged CLI transcript, not a full-screen or timed replay. Page boundaries may repeat the unfinished line as context. Opening a late search match in a very large recording can take a few seconds while earlier control state is reconstructed. Pages already passed then open quickly. Preview lines are bounded to 16,384 display columns and 64 code points per cell; omitted text is marked explicitly, while raw output remains intact. Find and Copy use this readable representation. Retention controls and recording deletion remain pending.
 - Reconnect creates a fresh remote session. It cannot restore a lost shell process; use a remote multiplexer when that is required. Telnet cannot reliably distinguish logout from a dropped TCP connection, so automatic reconnect is a per-profile choice.
 - Serial profiles depend on the operating system exposing a serial port. Tests use virtual or simulated ports. Physical USB adapters and specific appliances still need hardware checks.
 - SSH MFA prompts, encrypted private-key passphrase prompts, a shared identity/keychain UI, jump hosts, forwarding, snippets and split panes are pending.
-- The queue runs serially and is not saved across launches. New batch downloads use a hard link to prevent replacing a file created during transfer. On volumes without hard-link support, use single-file Save As. Remote rename/delete UI, recursive transfers, resumable transfers and FTPS are pending. SFTP operations have a 120-second cap; FTP sockets have a 30-second timeout. Cancelled uploads may leave an incomplete remote file.
+- The queue runs serially and is not saved across launches. New batch downloads use a hard link to prevent replacing a file created during transfer. On volumes without hard-link support, use single-file Save As. Remote rename/delete UI, recursive transfers, resumable transfers and FTPS are pending. SFTP operations time out after 120 seconds without progress; FTP sockets have a 30-second timeout. Cancelled uploads may leave an incomplete remote file.
 - TFTP currently supports octet-mode downloads with 512-byte blocks, retries and concurrent clients. It has no upload mode or negotiated block-size support. Serving a LAN requires selecting its interface address and allowing appropriate UDP traffic. The app does not request elevation for UDP 69.
 - Automatic vault locking, passphrase rotation, multi-instance editing protection and signed installers are pending.
 
@@ -166,7 +166,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.7.0 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.7.1 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import asyncssh
 
-from .transport import UnknownHostKey, ChangedHostKey, connect_ssh
+from .transport import UnknownHostKey, ChangedHostKey, connect_ssh, error_text
 
 
 class TransferCancelled(RuntimeError):
@@ -35,6 +35,7 @@ class TransferClient:
         self.host, self.known_hosts_path = host, Path(known_hosts_path)
         self._ftp = self._ssh = self._sftp = self._loop = None
         self.timeout = 120
+        self._deadline = None
         self._active_task = None
         self._cancelled = False
         self._cancel_tasks = []
@@ -68,14 +69,18 @@ class TransferClient:
             self._active_task = asyncio.current_task()
             work = asyncio.ensure_future(awaitable)
             try:
-                return await asyncio.wait_for(asyncio.shield(work), timeout=self.timeout)
-            except TimeoutError:
+                async with asyncio.timeout(self.timeout) as self._deadline:
+                    return await asyncio.shield(work)
+            except TimeoutError as exc:
+                # Connecting has its own, shorter limit.
+                message = (f"SFTP operation timed out after {self.timeout:g} seconds without progress"
+                           if self._deadline.expired() else error_text(exc))
                 self._cancel_tasks.extend(asyncio.all_tasks())
                 if self._ssh:
                     self._ssh.abort()
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
-                raise TimeoutError(f"SFTP operation timed out after {self.timeout:g} seconds") from None
+                raise TimeoutError(message) from None
             except asyncio.CancelledError:
                 # A shielded operation can still own local files. Finish its
                 # cancellation before the caller attempts to remove a partial.
@@ -89,8 +94,13 @@ class TransferClient:
                     raise TransferCancelled("Transfer cancelled") from None
                 raise
             finally:
-                self._active_task = None
+                self._active_task = self._deadline = None
         return self._loop.run_until_complete(operation())
+
+    def _data_moved(self):
+        """Large files may take hours. Only a stalled transfer should time out."""
+        if self._deadline and not self._deadline.expired():
+            self._deadline.reschedule(self._loop.time() + self.timeout)
 
     def cancel(self):
         """May be called from the UI thread while a background operation runs."""
@@ -138,20 +148,47 @@ class TransferClient:
                         modified = datetime.strptime(facts["modify"].split(".")[0], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc).timestamp()
                     except ValueError:
                         pass
-                entries.append(dict(name=name, is_dir=kind == "dir",
-                                    is_link=kind.casefold().startswith(("os.unix=slink", "os.unix=symlink")) or "unix.slink" in facts,
+                is_link = kind.casefold().startswith(("os.unix=slink", "os.unix=symlink")) or "unix.slink" in facts
+                is_dir = kind == "dir" or (is_link and self._ftp_folder(posixpath.join(path, name)))
+                entries.append(dict(name=name, is_dir=is_dir, is_link=is_link,
                                     size=int(facts.get("size", 0)), modified=modified))
         elif self._sftp:
-            for entry in self._run(self._sftp.readdir(path)):
-                if entry.filename in (".", ".."):
+            for name, attrs in self._run(self._list_sftp(path)):
+                if name in (".", ".."):
                     continue
-                attrs = entry.attrs
-                entries.append(dict(name=entry.filename,
+                entries.append(dict(name=name,
                                     is_dir=stat.S_ISDIR(attrs.permissions or 0),
                                     size=attrs.size or 0, modified=attrs.mtime))
         else:
             raise RuntimeError("Transfer client is not connected")
         return sorted(entries, key=lambda item: (not item["is_dir"], item["name"].casefold()))
+
+    async def _list_sftp(self, path):
+        """Describe the target of each symbolic link, so linked folders can be opened."""
+        limit = asyncio.Semaphore(16)
+
+        async def describe(entry):
+            attrs = entry.attrs
+            if stat.S_ISLNK(attrs.permissions or 0):
+                try:
+                    async with limit:
+                        attrs = await self._sftp.stat(posixpath.join(path, entry.filename))
+                except (asyncssh.SFTPConnectionLost, asyncssh.SFTPNoConnection):
+                    raise
+                except asyncssh.SFTPError:
+                    pass  # Keep a broken or forbidden link in the listing.
+            return entry.filename, attrs
+
+        return await asyncio.gather(*map(describe, await self._sftp.readdir(path)))
+
+    def _ftp_folder(self, path):
+        previous = self._ftp.pwd()
+        try:
+            self._ftp.cwd(path)
+        except ftplib.error_perm:
+            return False
+        self._ftp.cwd(previous)
+        return True
 
     def _legacy_ftp_listing(self, path):
         """Older devices lack MLSD. Probe NLST entries without parsing LIST prose."""
@@ -267,6 +304,7 @@ class TransferClient:
                     progress(0, total)
                 while block := source.read(262144):
                     await destination.write(block)
+                    self._data_moved()
                     done += len(block)
                     if progress:
                         progress(done, total)
@@ -321,6 +359,7 @@ class TransferClient:
                 block = await source.read(262144)
                 if not block:
                     break
+                self._data_moved()
                 destination.write(block)
                 done += len(block)
                 if progress:
