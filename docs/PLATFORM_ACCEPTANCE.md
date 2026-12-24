@@ -1,5 +1,17 @@
 # Platform acceptance
 
+## 0.7.3 older switches and AsyncSSH 2.25
+
+On 24 December 2026 the macOS Apple Silicon suite passed **549 tests and 58 subtests** with two Windows-only skips. The new tests cover each older key exchange and cipher, RSA signatures, saved host keys and names with capitals.
+
+- **Older switches** · Apple's OpenSSH 10.6 server ran on loopback with temporary keys. Four servers each offered only one SHA-1 key exchange, `diffie-hellman-group1-sha1` or `diffie-hellman-group-exchange-sha1`, and one CBC cipher: AES-128, AES-192, AES-256 or 3DES. A key login, 3 MB of output and an SFTP download worked on each, with the data unchanged.
+- **Newer devices** · A server that offered old and new types was given ML-KEM and ChaCha20-Poly1305.
+- **RSA keys** · A chosen key, a default key and an agent key each logged in to a server limited to SHA-1 and to one with normal settings. The normal server was given SHA-2 signatures.
+
+The Windows release workflow runs the suite on x64, repeats the native checks at 125% scaling and verifies the standalone EXE on all five demo pages. See the [0.7.3 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.3) for the Windows and package results.
+
+No real switches, serial adapters or other network devices were tested. The Mac app needs macOS 15.4 or later and has only been run on macOS 27.3. The macOS accessibility issue described under 0.7.0 remains.
+
 ## 0.7.2 bug fix release
 
 On 24 December 2026 the macOS Apple Silicon suite passed **523 tests and 58 subtests** with two Windows-only skips. The new regression tests cover each fix.

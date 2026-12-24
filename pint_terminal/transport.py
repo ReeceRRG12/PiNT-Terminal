@@ -181,8 +181,8 @@ def _replacement_contents(snapshot, host, address, port, key):
         if any(item in known for item in matched) and any(c in pattern for c in "*?|/!"):
             raise ValueError("This host uses a shared SSH trust pattern. Update that trust entry before reconnecting.")
         names = pattern.split(",")
-        if name in names:
-            remaining = [item for item in names if item != name]
+        remaining = [item for item in names if item.lower() != name.lower()]
+        if len(remaining) < len(names):
             if remaining:
                 lines.append(f"{','.join(remaining)} {data}\n")
         else:
@@ -201,7 +201,8 @@ def replace_host_key(host, path: Path, change: ChangedHostKey):
     """Replace only the exact observed identity after explicit user approval."""
     if not change.public_key or change.trust_snapshot is None:
         raise ValueError("This SSH host key cannot be replaced from this prompt.")
-    if (host.address, int(host.port)) != (change.host, change.port):
+    # AsyncSSH gives the name in lower case. Save it as typed, since versions up to 0.7.2 match the case.
+    if (host.address.lower(), int(host.port)) != (change.host.lower(), change.port):
         raise ValueError("The SSH destination has changed. Connect again before replacing its key.")
     key = asyncssh.import_public_key(change.public_key)
     if key.get_fingerprint() != change.fingerprint:
@@ -210,7 +211,7 @@ def replace_host_key(host, path: Path, change: ChangedHostKey):
     with _TRUST_LOCK:
         if not path.exists() or path.read_bytes() != change.trust_snapshot:
             raise ValueError("SSH trust has changed. Connect again before replacing its key.")
-        _write_trust(path, _replacement_contents(change.trust_snapshot, change.host,
+        _write_trust(path, _replacement_contents(change.trust_snapshot, host.address,
                                                  change.address, change.port, key))
 
 
@@ -223,6 +224,16 @@ class _HostKeyClient(asyncssh.SSHClient):
 
     def connection_made(self, conn):
         self.connection = conn
+        choose = conn._choose_signature_alg
+
+        def choose_signature(pair):
+            # Older devices do not say which signatures they take, and may know only SHA-1.
+            # AsyncSSH would try SHA-2 alone, and such a device would refuse the key.
+            if not conn._server_sig_algs and b"ssh-rsa" in pair.sig_algorithms:
+                pair.set_sig_algorithm(b"ssh-rsa")
+                return True
+            return choose(pair)
+        conn._choose_signature_alg = choose_signature
 
     def connection_lost(self, exc):
         if self.connection:
@@ -301,7 +312,13 @@ async def connect_ssh(host, known_hosts):
     kwargs = dict(host=host.address, port=int(host.port), config=None,
                   known_hosts=lambda name, address, port: _match_known_hosts(trust, name, address, port),
                   client_factory=lambda: verifier, login_timeout=_LOGIN_SECONDS,
-                  keepalive_interval=15, keepalive_count_max=3)
+                  keepalive_interval=15, keepalive_count_max=3,
+                  # Some older devices offer only these, which AsyncSSH leaves out. This adds them last.
+                  kex_algs="+diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1",
+                  encryption_algs="+aes256-cbc,aes192-cbc,aes128-cbc,3des-cbc",
+                  server_host_key_algs="+ssh-rsa", pubkey_signature_algs="+ssh-rsa",
+                  # Without this, a certificate file in ~/.ssh stops every connection.
+                  x509_trusted_certs=None)
     if host.username:
         kwargs["username"] = host.username
     if host.password:

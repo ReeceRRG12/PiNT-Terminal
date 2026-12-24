@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pint-terminal"
-version = "0.7.2"
+version = "0.7.3"
 description = "PiNT desktop terminal, connection vault and network file tools"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -12,7 +12,9 @@ classifiers = ["Development Status :: 5 - Production/Stable"]
 requires-python = ">=3.11"
 dependencies = [
     "PySide6-Essentials>=6.8,<7",
-    "asyncssh>=2.24.1,<2.25",
+    # New versions can drop algorithms that older devices need, and connection_made uses two
+    # of its private names. Check both before raising this limit.
+    "asyncssh>=2.25,<2.26",
     "telnetlib3>=5.0.1,<6",
     "pyserial>=3.5,<4",
     "cryptography>=46,<51",

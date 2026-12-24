@@ -13,7 +13,7 @@ from pint_terminal import transport
 from pint_terminal.models import Host
 from pint_terminal.transfers import TransferClient
 from pint_terminal.transport import (LoginRefused, SessionWorker, UnknownHostKey, ChangedHostKey,
-                                     connect_ssh, trust_host_key, _match_known_hosts)
+                                     connect_ssh, replace_host_key, trust_host_key, _match_known_hosts)
 
 
 class PasswordServer(asyncssh.SSHServer):
@@ -557,6 +557,169 @@ async def test_personal_ssh_config_does_not_change_a_saved_device(tmp_path, monk
     try:
         connection = await connect_ssh(worker.host, worker.known_hosts)
         assert connection.get_extra_info("username") == "tester"
+        connection.close()
+        await connection.wait_closed()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_personal_certificate_files_do_not_stop_connections(tmp_path, monkeypatch):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    # AsyncSSH reads both by default, but needs a library that PiNT does not include.
+    (tmp_path / ".ssh" / "crt").mkdir(parents=True)
+    (tmp_path / ".ssh" / "ca-bundle.crt").write_text("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
+    server, worker = await ssh_worker(tmp_path, PasswordServer)
+    try:
+        connection = await connect_ssh(worker.host, worker.known_hosts)
+        connection.close()
+        await connection.wait_closed()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [False, True], ids=["new device", "saved device"])
+@pytest.mark.parametrize("kex, cipher", [
+    ("group14-sha1", "aes128-ctr"), ("group1-sha1", "3des-cbc"), ("group1-sha1", "aes128-cbc"),
+    ("group-exchange-sha1", "aes192-cbc"), ("group-exchange-sha1", "aes256-cbc")])
+async def test_older_device_can_be_reached(tmp_path, kex, cipher, saved):
+    key = asyncssh.generate_private_key("ssh-rsa")
+    server = await asyncssh.create_server(
+        PasswordServer, "127.0.0.1", 0, server_host_keys=[key], server_host_key_algs=["ssh-rsa"],
+        kex_algs=[f"diffie-hellman-{kex}"], mac_algs=["hmac-sha1"], encryption_algs=[cipher])
+    host = Host(name="Old", address="127.0.0.1", port=server.get_port(), username="tester", password="correct")
+    known = tmp_path / "known_hosts"
+    try:
+        if saved:
+            trust_host_key(host, known, key.export_public_key().decode())
+        else:
+            with pytest.raises(UnknownHostKey) as error:
+                await connect_ssh(host, known)
+            assert error.value.fingerprint == key.get_fingerprint()
+            trust_host_key(host, known, error.value.public_key)
+        connection = await connect_ssh(host, known)
+        connection.close()
+        await connection.wait_closed()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_older_types_are_only_a_last_choice(tmp_path, monkeypatch):
+    chosen, get_kex = [], asyncssh.connection.get_kex
+    monkeypatch.setattr("asyncssh.connection.get_kex", lambda conn, name: (chosen.append(name), get_kex(conn, name))[1])
+    server, worker = await ssh_worker(
+        tmp_path, PasswordServer, encryption_algs=["3des-cbc", "aes256-cbc", "aes128-ctr"],
+        kex_algs=["diffie-hellman-group1-sha1", "diffie-hellman-group-exchange-sha1", "diffie-hellman-group14-sha1"])
+    try:
+        connection = await connect_ssh(worker.host, worker.known_hosts)
+        cipher = connection.get_extra_info("send_cipher")
+        connection.close()
+        await connection.wait_closed()
+        assert (set(chosen), cipher) == ({b"diffie-hellman-group14-sha1"}, "aes128-ctr")
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["chosen", "default", "agent"])
+@pytest.mark.parametrize("accepts, announced, expected", [
+    (["ssh-rsa"], False, "ssh-rsa"),
+    (["ssh-rsa"], True, "ssh-rsa"),
+    (["ssh-rsa", "rsa-sha2-256"], True, "rsa-sha2-256"),
+    (["rsa-sha2-256"], True, "rsa-sha2-256"),
+], ids=["older", "only SHA-1", "both", "modern"])
+async def test_rsa_key_login_uses_the_best_signature_a_device_takes(
+        tmp_path, monkeypatch, source, accepts, announced, expected):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    key = asyncssh.generate_private_key("ssh-rsa")
+    (tmp_path / ".ssh").mkdir()
+    if source != "agent":
+        key.write_private_key(tmp_path / ".ssh" / ("id_rsa" if source == "default" else "chosen"))
+    else:
+        class Agent:
+            def __init__(self, _path=""):
+                pass
+            async def get_keys(self, _identities=None):
+                return asyncssh.load_keypairs([key])
+            async def bind_session(self, *_args):
+                pass
+            def close(self):
+                pass
+            async def wait_closed(self):
+                pass
+        monkeypatch.setenv("SSH_AUTH_SOCK", "agent")
+        monkeypatch.setattr("asyncssh.connection.SSHAgentClient", Agent)
+    tried = []
+    choose = asyncssh.public_key.SSHKeyPair.set_sig_algorithm
+    monkeypatch.setattr(asyncssh.public_key.SSHKeyPair, "set_sig_algorithm",
+                        lambda pair, name: (tried.append(name.decode()), choose(pair, name))[1])
+    class Server(PasswordServer):
+        def connection_made(self, conn):
+            if not announced:
+                conn._send_ext_info = lambda: None  # Older devices do not say which signatures they take.
+        def password_auth_supported(self):
+            return False
+        def public_key_auth_supported(self):
+            return True
+        def validate_public_key(self, username, offered):
+            return offered == key.convert_to_public()
+    server, worker = await ssh_worker(tmp_path, Server, pubkey_signature_algs=accepts)
+    worker.host.password = ""
+    if source == "chosen":
+        worker.host.key_path = str(tmp_path / ".ssh" / "chosen")
+    try:
+        connection = await connect_ssh(worker.host, worker.known_hosts)
+        connection.close()
+        await connection.wait_closed()
+        assert tried == [expected]
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_device_keeps_its_saved_key_when_it_has_others(tmp_path):
+    saved, other = asyncssh.generate_private_key("ssh-rsa"), asyncssh.generate_private_key("ssh-ed25519")
+    server = await asyncssh.create_server(PasswordServer, "127.0.0.1", 0, server_host_keys=[other, saved],
+                                          server_host_key_algs=["ssh-ed25519", "ssh-rsa", "rsa-sha2-256"])
+    host = Host(name="Test", address="127.0.0.1", port=server.get_port(), username="tester", password="correct")
+    known = tmp_path / "known_hosts"
+    trust_host_key(host, known, saved.export_public_key().decode())
+    try:
+        connection = await connect_ssh(host, known)
+        used = connection.get_server_host_key(), connection._server_host_key_alg
+        connection.close()
+        await connection.wait_closed()
+        assert used == (saved.convert_to_public(), b"rsa-sha2-256")
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_changed_key_can_be_approved_for_a_name_with_capitals(tmp_path):
+    old, new = (asyncssh.generate_private_key("ssh-ed25519") for _ in range(2))
+    server = await asyncssh.create_server(PasswordServer, "127.0.0.1", 0, server_host_keys=[new])
+    host = Host(name="Test", address="LocalHost", port=server.get_port(), username="tester", password="correct")
+    known = tmp_path / "known_hosts"
+    trust_host_key(host, known, old.export_public_key().decode())
+    try:
+        with pytest.raises(ChangedHostKey) as error:
+            await connect_ssh(host, known)
+        assert error.value.public_key
+        replace_host_key(host, known, error.value)
+        # 0.7.2 finds a name only in the case it was typed.
+        assert known.read_text() == f"[LocalHost]:{host.port} {new.export_public_key().decode()}"
+        connection = await connect_ssh(host, known)
         connection.close()
         await connection.wait_closed()
     finally:

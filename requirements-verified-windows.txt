@@ -2,7 +2,7 @@
 # The Windows x64 release workflow also uses these pins, including pySerial from 0.6.0.
 altgraph==0.17.5
 ansicon==1.89.0
-asyncssh==2.24.1
+asyncssh==2.25.0
 blessed==1.52.0
 cffi==2.1.1
 colorama==0.4.6

@@ -1,7 +1,7 @@
 [
   {
     "name": "asyncssh",
-    "version": "2.24.1",
+    "version": "2.25.0",
     "platforms": [
       "macOS",
       "Windows"
@@ -12,7 +12,7 @@
       "https://github.com/ronf/asyncssh",
       "https://github.com/ronf/asyncssh/issues"
     ],
-    "package_url": "https://pypi.org/project/asyncssh/2.24.1/",
+    "package_url": "https://pypi.org/project/asyncssh/2.25.0/",
     "license": "EPL-2.0 OR GPL-2.0-or-later",
     "notice_files": [
       "licenses/asyncssh/LICENSE"

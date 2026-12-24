@@ -4,19 +4,19 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.7.3 moves to AsyncSSH 2.25 and connects to older switches that need SHA-1 key exchanges or CBC ciphers. It still needs a check on real switches of that age.
+
 Version 0.7.2 fixes 32 bugs from a second full code review. They cover connections, the terminal, recordings, exports, file transfers and closing when the workspace cannot be saved. Some fixes still need a check on real equipment: exporting from a network share and serial flow control on Windows, how switches end a session when they reload, and the Mac app on macOS 15.4.
 
 Smaller faults from the same review are still open:
 
-- **Connections** · A device that offers two kinds of password login but accepts only the plain one refuses a saved password. If a Telnet device closes just as you type, its last output can be lost and PiNT reconnects. An SSH agent that never answers stops logins that use agent or default keys and, on Windows, a chosen key too.
+- **Connections** · A new device that has only a DSA host key cannot be approved. A device that offers two kinds of password login but accepts only the plain one refuses a saved password. If a Telnet device closes just as you type, its last output can be lost and PiNT reconnects. An SSH agent that never answers stops logins that use agent or default keys and, on Windows, a chosen key too.
 - **Transfers** · FTP servers without MLSD that answer 550 or 450 for an empty folder, which then cannot be opened or uploaded to. **Save As** asks about replacement again if the queue was busy. Approving a host key from the queue marks that file as failed. Downloads are saved with private permissions, so a replaced script is no longer executable.
 - **Navigation** · Local **Back** stays on a folder that has been deleted. A mouse wheel over a form can change its values. An `&` is missing from tab names.
 - **Device form** · Switching between SSH and SFTP resets a custom port.
 - **Terminal** · Line-drawing characters, and device control strings shown as text. The cursor controls `CSI s`, `CSI u` and `ESC E`, so some scripts repeat a progress line instead of updating it. **Find** and double-click do not follow a line that wrapped.
 - **Recordings** · A session interrupted by a crash keeps its last status, such as "Connected". The viewer cannot show the rest of a recording after a damaged part. If the file's index is damaged, the viewer can miss the end of a recording without saying so, although an export includes it. A window title that is cut short by a lost connection, or cancelled part-way, can hide the output that follows it in the readable view. A progress line wider than the window appears there once for each time it was redrawn, as on screen. A long command typed in ksh can be split, because ksh sends an ordinary line break at some window edges.
 - **Windows package** · Check the second OpenSSL library that Qt brings, extend the native library check beyond its four files, and add the missing notices.
-
-AsyncSSH 2.25 turns off SHA-1 signatures by default, and some older switches offer nothing newer. PiNT stays on 2.24 until it allows SHA-1 for those devices itself. Then update the pins, notices and tests together.
 
 Version 0.7.1 fixes the bugs found in a full code review, covering terminal control sequences, SFTP timeouts, macOS Option characters, recording size, recording navigation, the TFTP listener, linked folders and pasted text. Platform results are in `PLATFORM_ACCEPTANCE.md` and the release notes.
 
