@@ -1,5 +1,19 @@
 # Platform acceptance
 
+## 0.7.2 bug fix release
+
+On 24 December 2026 the macOS Apple Silicon suite passed **523 tests and 58 subtests** with two Windows-only skips. The new regression tests cover each fix.
+
+- **SSH** · Apple's OpenSSH 10.6 server ran on loopback with temporary keys. Checks covered key order, a saved password that no longer works, servers that open no terminal, a changed host key, resizing, 400,000 lines of output and SFTP. A refused password was sent once in five connections when a key worked.
+- **Terminal and recordings** · 1,402 commands were typed and edited at random in real zsh, bash and tcsh sessions, in windows from 27 to 113 columns wide. Every one read and copied in one piece. In ksh, 11 of 98 are split, because it sends ordinary line breaks at some window edges.
+- **Large workspaces** · In a synthetic 481 MB workspace, searching every recording took 7 seconds. Exports are now checked before they finish, so that one took 6.2 seconds instead of 4.6.
+- **Damage and lost drives** · Recordings with single changed bits, a removed disk image, and moved, renamed or deleted workspace files were tried with synthetic workspaces.
+- **Simulated** · Serial flow control used a pseudo-terminal on macOS. Telnet and FTP used loopback or simulated servers. Windows network paths were checked against SQLite's address format, not a real share.
+
+The Windows release workflow runs the suite on x64, repeats the native checks at 125% scaling and verifies the standalone EXE on all five demo pages. See the [0.7.2 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.2) for the Windows and package results.
+
+The Mac app needs macOS 15.4 or later. So did 0.7.1, which did not say so. Apple's headers show that nothing PiNT loads needs a newer version, but the app has only been run on macOS 27.3. Physical serial adapters, network devices and Windows network shares were not tested. The macOS accessibility issue described under 0.7.0 remains.
+
 ## 0.7.1 bug fix release
 
 On 22 December 2026 the macOS Apple Silicon suite passed **379 tests and 24 subtests** with two Windows-only skips. The new regression tests cover each fix and fail against the 0.7.0 source.

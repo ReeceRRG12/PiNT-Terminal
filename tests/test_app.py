@@ -237,6 +237,10 @@ def test_trusted_keys_do_not_depend_on_temporary_files(qt_app, notices, ui_works
 
 
 def test_connection_failure_reason_stays_visible_and_is_recorded(pane, window, qt_app):
+    if sys.platform == "win32":
+        # Offscreen, Qt finds no fonts on Windows and draws each letter as a wide box.
+        window.resize(2400, 720)
+        qt_app.processEvents()
     rows, width = pane.terminal.screen.lines, window.width()
     reason = "Reconnecting in 30s: [Errno 8] nodename nor servname provided, or not known"
     pane.worker.status.emit(reason)

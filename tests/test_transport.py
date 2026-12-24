@@ -2,6 +2,7 @@ import asyncio
 from pathlib import Path
 import socket
 import struct
+import sys
 import time
 
 import asyncssh
@@ -260,8 +261,10 @@ async def test_connection_timeout_is_explained(tmp_path):
 def reset(connection):
     """Drop TCP with a reset, as a rebooted device or a lost link would."""
     sock = connection.get_extra_info("socket")
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    connection.abort()
+    windows = sys.platform == "win32"
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if windows else "ii", 1, 0))
+    # There, abort() shuts the connection down normally before closing it.
+    connection._sock.close() if windows else connection.abort()
 
 
 class DroppingServer(PasswordServer):
@@ -670,6 +673,8 @@ async def test_chosen_key_is_offered_before_the_agents_keys(tmp_path, monkeypatc
             if self.path:
                 await asyncio.sleep(30)  # An agent can wait for its owner to unlock it.
             return [pair for pair in asyncssh.load_keypairs([other]) if not identities or pair.public_data in identities]
+        async def bind_session(self, *_args):
+            pass  # AsyncSSH calls this from 2.25.
         def close(self):
             self.closed = True
         async def wait_closed(self):

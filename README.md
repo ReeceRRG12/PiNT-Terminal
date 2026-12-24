@@ -2,14 +2,14 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
-**Version 0.7.1** is a bug fix release. Vim no longer ends a session, long SFTP transfers keep going while data is moving, and Option+3 types `#` on UK Mac keyboards. New recordings take much less disk space.
+**Version 0.7.2** is a bug fix release. Telnet shows accented characters, long commands stay in one piece when copied or recorded, a refused password is no longer sent again and again, and the window stays responsive during heavy output.
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.7.1](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.1).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.7.2](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.2).
 
-- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.7.1-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.1/PiNT-Terminal-0.7.1-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows x64** · Download and run [PiNT-Terminal-0.7.1-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.1/PiNT-Terminal-0.7.1-Windows-x64.exe). This standalone executable includes Python and its runtime.
+- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.7.2-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.2/PiNT-Terminal-0.7.2-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows x64** · Download and run [PiNT-Terminal-0.7.2-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.2/PiNT-Terminal-0.7.2-Windows-x64.exe). This standalone executable includes Python and its runtime.
 
 The Windows executable is unsigned. The Mac app uses an ad hoc signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
@@ -168,7 +168,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.7.1 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.7.2 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.

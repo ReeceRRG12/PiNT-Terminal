@@ -4,7 +4,7 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
-The source after 0.7.1 fixes 32 bugs from a second full code review. They cover connections, the terminal, recordings, exports, file transfers and closing when the workspace cannot be saved. These fixes are not released yet. Before a release, run the suite and the standalone checks on Windows. Test an export from a network share, serial flow control and Telnet accents there too, and start the Mac app on macOS 15.4.
+Version 0.7.2 fixes 32 bugs from a second full code review. They cover connections, the terminal, recordings, exports, file transfers and closing when the workspace cannot be saved. Some fixes still need a check on real equipment: exporting from a network share and serial flow control on Windows, how switches end a session when they reload, and the Mac app on macOS 15.4.
 
 Smaller faults from the same review are still open:
 
@@ -15,6 +15,8 @@ Smaller faults from the same review are still open:
 - **Terminal** · Line-drawing characters, and device control strings shown as text. The cursor controls `CSI s`, `CSI u` and `ESC E`, so some scripts repeat a progress line instead of updating it. **Find** and double-click do not follow a line that wrapped.
 - **Recordings** · A session interrupted by a crash keeps its last status, such as "Connected". The viewer cannot show the rest of a recording after a damaged part. If the file's index is damaged, the viewer can miss the end of a recording without saying so, although an export includes it. A window title that is cut short by a lost connection, or cancelled part-way, can hide the output that follows it in the readable view. A progress line wider than the window appears there once for each time it was redrawn, as on screen. A long command typed in ksh can be split, because ksh sends an ordinary line break at some window edges.
 - **Windows package** · Check the second OpenSSL library that Qt brings, extend the native library check beyond its four files, and add the missing notices.
+
+AsyncSSH 2.25 turns off SHA-1 signatures by default, and some older switches offer nothing newer. PiNT stays on 2.24 until it allows SHA-1 for those devices itself. Then update the pins, notices and tests together.
 
 Version 0.7.1 fixes the bugs found in a full code review, covering terminal control sequences, SFTP timeouts, macOS Option characters, recording size, recording navigation, the TFTP listener, linked folders and pasted text. Platform results are in `PLATFORM_ACCEPTANCE.md` and the release notes.
 
