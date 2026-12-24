@@ -1,6 +1,5 @@
 """Session-only, serial FTP/SFTP queue using the main window's transfer worker."""
 from collections import deque
-from html import escape
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -12,8 +11,9 @@ from PySide6.QtWidgets import (
 )
 
 from .models import Host
-from .shell import button, label
+from .shell import button, label, literal
 from .transfer_ui import format_size
+from .transfers import readable
 
 
 @dataclass
@@ -97,7 +97,7 @@ class TransferQueue(QWidget):
             direction = "Upload" if item.upload else "Download"
             for col, value in enumerate((direction, item.local.name, item.host.name, "Pending", item.state)):
                 cell = QTableWidgetItem(value)
-                cell.setToolTip(f"<qt>{escape(str(item.local))}<br>{escape(item.host.name)}   {escape(item.remote)}</qt>")
+                cell.setToolTip(literal(f"{item.local}\n{item.host.name}   {readable(item.remote)}"))
                 self.table.setItem(item.row, col, cell)
             self.waiting.append(item)
         self.controls()
@@ -107,7 +107,7 @@ class TransferQueue(QWidget):
         item.state = state
         cell = self.table.item(item.row, 4)
         cell.setText(state + (f" · {detail}" if detail else ""))
-        cell.setToolTip(f"<qt>{escape(cell.text())}</qt>")
+        cell.setToolTip(literal(cell.text()))
 
     def progress(self, done, total):
         if self.active:
@@ -220,7 +220,8 @@ class TransferQueue(QWidget):
                 self.finish("Skipped", "Remote folder or symbolic link.")
                 return
             if existing and QMessageBox.question(
-                    w, "Replace remote file?", f"A file already exists at {item.remote}. Replace it with {item.local.name}?",
+                    w, "Replace remote file?",
+                    literal(f"A file already exists at {readable(item.remote)}. Replace it with {item.local.name}?"),
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 self.finish("Skipped")
                 return
@@ -242,7 +243,7 @@ class TransferQueue(QWidget):
                 self.finish("Skipped", "Local folder or symbolic link.")
                 return
             approved = QMessageBox.question(
-                w, "Replace local file?", f"Replace {item.local} with the file from {item.host.name}?",
+                w, "Replace local file?", literal(f"Replace {item.local} with the file from {item.host.name}?"),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
             if not approved:
                 self.finish("Skipped")

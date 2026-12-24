@@ -5,6 +5,7 @@ import asyncssh
 from dataclasses import replace
 import os
 from pathlib import Path
+import socket
 import sys
 import threading
 import time
@@ -13,13 +14,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 import telnetlib3
+from PySide6 import QtGui
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QPushButton
 
-from pint_terminal.app import GroupDialog, HostDialog, MainWindow, SessionPane
-from pint_terminal.transport import SessionWorker, _HostKeyClient, trust_host_key
+from pint_terminal.app import GroupDialog, HostDialog, MainWindow, SessionPane, ask_password
+from pint_terminal.transport import SessionWorker, _HostKeyClient, _match_known_hosts, trust_host_key
 from pint_terminal.models import Group, Host
-from pint_terminal.recordings import RecordStore
+from pint_terminal.recordings import RecordingError, RecordStore
+from pint_terminal.shell import literal
 from pint_terminal.vault import Workspace
 
 
@@ -137,10 +140,10 @@ def changed_key(window, ui_workspace):
     host = ui_workspace.hosts[0]
     previous = asyncssh.generate_private_key("ssh-ed25519")
     replacement = asyncssh.generate_private_key("ssh-ed25519")
-    trust_host_key(host, window.known_hosts_path, previous.export_public_key().decode())
-    ui_workspace.settings["known_hosts"] = window.known_hosts_path.read_text()
+    trust_host_key(host, window.known_hosts, previous.export_public_key().decode())
+    ui_workspace.settings["known_hosts"] = window.known_hosts.read_text()
     ui_workspace.save()
-    verifier = _HostKeyClient(window.known_hosts_path)
+    verifier = _HostKeyClient(window.known_hosts)
     verifier.validate_host_public_key(host.address, host.address, host.port, replacement.convert_to_public())
     return host, verifier.problem
 
@@ -162,16 +165,16 @@ def answer_changed_key(monkeypatch, approve, captured=None):
 @pytest.mark.parametrize("approve", [False, True])
 def test_changed_key_prompt_verifies_and_persists_only_approval(window, ui_workspace, changed_key, monkeypatch, approve):
     host, change = changed_key
-    original = window.known_hosts_path.read_bytes()
+    original = window.known_hosts.read_bytes()
     messages = []
     answer_changed_key(monkeypatch, approve, messages)
     assert window.confirm_changed_key(host, change) is approve
     assert f"{host.address}:{host.port}" in messages[0]
     assert change.fingerprint in messages[0]
     assert all(fingerprint in messages[0] for fingerprint in change.previous_fingerprints)
-    current = window.known_hosts_path.read_bytes()
+    current = window.known_hosts.read_bytes()
     restored = Workspace.open(ui_workspace.path, "integration passphrase")
-    assert restored.settings["known_hosts"] == window.known_hosts_path.read_text()
+    assert restored.settings["known_hosts"] == window.known_hosts.read_text()
     assert (current != original) is approve
     if approve:
         assert change.public_key.strip() in current.decode()
@@ -180,68 +183,278 @@ def test_changed_key_prompt_verifies_and_persists_only_approval(window, ui_works
 
 def test_changed_key_failed_vault_save_preserves_live_and_saved_trust(window, ui_workspace, changed_key, monkeypatch, notices):
     host, change = changed_key
-    original = window.known_hosts_path.read_bytes()
-    original_text = window.known_hosts_path.read_text()
+    original = window.known_hosts.read_bytes()
+    original_text = window.known_hosts.read_text()
     original_vault = ui_workspace.path.read_bytes()
     answer_changed_key(monkeypatch, True)
     with monkeypatch.context() as failing:
         def fail_save():
-            assert window.known_hosts_path.read_bytes() == original
+            assert window.known_hosts.read_bytes() == original
             raise OSError("Synthetic disk failure")
         failing.setattr(ui_workspace, "save", fail_save)
         assert not window.confirm_changed_key(host, change)
-    assert window.known_hosts_path.read_bytes() == original
+    assert window.known_hosts.read_bytes() == original
     assert ui_workspace.settings["known_hosts"] == original_text
     assert ui_workspace.path.read_bytes() == original_vault
     assert notices[-1] == ("Cannot save host key", "Synthetic disk failure")
 
 
-def test_changed_key_activation_failure_rolls_back_saved_trust(window, ui_workspace, changed_key, monkeypatch):
-    host, change = changed_key
-    original = window.known_hosts_path.read_bytes()
-    original_text = window.known_hosts_path.read_text()
-    answer_changed_key(monkeypatch, True)
-    real_replace = os.replace
-    def fail_activation(source, target):
-        if Path(target) == window.known_hosts_path:
-            raise OSError("Synthetic activation failure")
-        return real_replace(source, target)
-    monkeypatch.setattr(os, "replace", fail_activation)
-    assert not window.confirm_changed_key(host, change)
-    assert window.known_hosts_path.read_bytes() == original
-    assert Workspace.open(ui_workspace.path, "integration passphrase").settings["known_hosts"] == original_text
-
-
 def test_changed_key_stale_prompt_preserves_newer_trust(window, ui_workspace, changed_key, monkeypatch, notices):
     host, change = changed_key
-    with window.known_hosts_path.open("a") as stream:
-        stream.write("# Another approval changed trust\n")
-    current = window.known_hosts_path.read_bytes()
+    window.known_hosts.write_bytes(window.known_hosts.read_bytes() + b"# Another approval changed trust\n")
+    current = window.known_hosts.read_bytes()
     answer_changed_key(monkeypatch, True)
     assert not window.confirm_changed_key(host, change)
-    assert window.known_hosts_path.read_bytes() == current
+    assert window.known_hosts.read_bytes() == current
     assert "trust has changed" in notices[-1][1]
 
 
-def test_changed_key_cleanup_failure_keeps_committed_trust_consistent(window, ui_workspace, changed_key, monkeypatch):
+def test_trusted_keys_do_not_depend_on_temporary_files(qt_app, notices, ui_workspace, tmp_path, monkeypatch):
+    import shutil
     import tempfile
-    host, change = changed_key
-    answer_changed_key(monkeypatch, True)
-    real_temporary_directory = tempfile.TemporaryDirectory
-    class CleanupFailure:
-        def __init__(self, **kwargs):
-            self.directory = real_temporary_directory(**kwargs)
-        def __enter__(self):
-            return self.directory.__enter__()
-        def __exit__(self, *args):
-            self.directory.__exit__(*args)
-            raise OSError("Synthetic cleanup failure")
-    monkeypatch.setattr(tempfile, "TemporaryDirectory", CleanupFailure)
-    assert window.confirm_changed_key(host, change)
-    current = window.known_hosts_path.read_text()
-    assert change.public_key.strip() in current
-    assert ui_workspace.settings["known_hosts"] == current
-    assert Workspace.open(ui_workspace.path, "integration passphrase").settings["known_hosts"] == current
+    host = ui_workspace.hosts[0]
+    first, second = [asyncssh.generate_private_key("ssh-ed25519").export_public_key().decode() for _ in range(2)]
+    saved = tmp_path / "known_hosts"
+    trust_host_key(host, saved, first)
+    ui_workspace.settings["known_hosts"] = saved.read_text()
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    window = MainWindow(ui_workspace)
+    try:
+        # macOS removes files from here once they are three days old, even while the app is open.
+        for entry in temporary.iterdir():
+            shutil.rmtree(entry)
+        known = _match_known_hosts(window.known_hosts, host.address, "", host.port)[0]
+        assert known == [asyncssh.import_public_key(first)]
+        other = Host(name="Second", address="192.0.2.99")
+        assert window.confirm_key(other, "SHA256:synthetic", second)
+        assert Workspace.open(ui_workspace.path, "integration passphrase").settings["known_hosts"] == window.known_hosts.read_text()
+        assert _match_known_hosts(window.known_hosts, "192.0.2.99", "", 22)[0] == [asyncssh.import_public_key(second)]
+    finally:
+        window.close()
+
+
+def test_connection_failure_reason_stays_visible_and_is_recorded(pane, window, qt_app):
+    rows, width = pane.terminal.screen.lines, window.width()
+    reason = "Reconnecting in 30s: [Errno 8] nodename nor servname provided, or not known"
+    pane.worker.status.emit(reason)
+    qt_app.processEvents()
+    assert pane.state.shown_text() == pane.state.text() == reason and pane.state.toolTip() == literal(reason)
+    assert reason in [event["text"] for event in window.store.read_events(pane.session_id)]
+    pane.worker.status.emit(reason + " " + "more detail " * 20)
+    qt_app.processEvents()
+    assert pane.state.shown_text().endswith("…") and "more detail </" in pane.state.toolTip()
+    # A longer message must not resize the terminal, which would push lines into its history.
+    assert (pane.terminal.screen.lines, window.width()) == (rows, width)
+    pane.worker.status.emit("Connected")
+    assert pane.state.text() == "Connected" and pane.state.toolTip() == ""
+
+
+def test_message_from_a_device_is_only_ever_text(pane):
+    # As HTML, this would fetch a file from an address the device chose.
+    message = 'Session ended: <img src="//192.0.2.1/logo.png">  &amp;\n' + "x" * 30000
+    started = time.process_time()
+    pane.worker.status.emit(message)
+    assert pane.state.shown_text().startswith("Session ended: <img") and pane.state.shown_text().endswith("…")
+    assert time.process_time() - started < 1
+    shown = QtGui.QTextDocument()
+    shown.setHtml(pane.state.toolTip())
+    assert QtGui.Qt.mightBeRichText(pane.state.toolTip()) and shown.toPlainText() == message
+
+
+@pytest.fixture
+def pane(window, qt_app, ui_workspace, monkeypatch):
+    """An open session whose connection is driven by the test."""
+    monkeypatch.setattr(SessionWorker, "start", lambda _self: None)
+    window.resize(1100, 720)
+    window.show()
+    window.show_page(1)
+    pane = SessionPane(window, ui_workspace.hosts[0])
+    window.sessions.append(pane)
+    window.session_tabs.addTab(pane, "Core switch")
+    pane.output_timer.stop()
+    qt_app.processEvents()
+    yield pane
+    # Tests may have replaced the store's methods, and closing the window needs them.
+    monkeypatch.undo()
+
+
+def terminal_text(pane):
+    pane.terminal.select_all()
+    return pane.terminal.selected_text()
+
+
+def test_reconnected_session_starts_clean_after_the_old_output(pane, window):
+    worker = pane.worker
+    worker.status.emit("Connected")
+    worker.output.emit("switch# vim\r\n\x1b[?1049h\x1b[?25l\x1b[2;5r~ old screen")
+    # The new connection can open before the old output has been drawn.
+    worker.status.emit("Reconnecting in 1s: Connection reset by peer")
+    worker.status.emit("Connected")
+    worker.output.emit("".join(f"line {number}\r\n" for number in range(200)))
+    while not pane._output_queue.empty() or pane._undrawn:
+        pane.drain_output()
+    text = terminal_text(pane)
+    assert text.startswith("switch# vim\nline 0\nline 1\n") and text.endswith("line 199")
+    assert "old screen" not in text
+    assert not pane.terminal.screen.alternate and not pane.terminal.screen.cursor.hidden
+    # Only what the device sent is recorded.
+    assert "".join(window.store.read_output(pane.session_id)).count("\x1b") == 3
+
+
+def test_recording_keeps_the_width_its_output_was_laid_out_for(pane, window):
+    columns = pane.terminal.screen.columns
+    command = "copy running-config " + "x" * columns
+    pane.worker.output.emit("switch# " + command[:columns - 8] + " \r")
+    pane.worker.output.emit(command[columns - 8:] + "\r\n")
+    pane.worker.output.emit("\x1b[?3h")  # The device cannot change it.
+    pane.worker.resize(columns + 10, 30)
+    pane.worker.output.emit("done\r\n")
+    assert window.store.widths(pane.session_id) == {0: columns, 3: columns + 10}
+    window.show_page(2)
+    assert window.record_view.toPlainText() == f"switch# {command}\ndone\n"
+    window.record_find.setText(command)
+    window.find_record()
+    while window.record_view.busy:
+        window.record_view._advance()
+    assert window.record_view.textCursor().selectedText() == command
+
+
+def test_closing_a_tab_keeps_how_its_session_ended(pane, window, qt_app):
+    pane.worker.status.emit("Connected")
+    pane.worker.status.emit("Session ended")
+    pane.worker.ended.emit()
+    before = window.store.list_sessions()[0]
+    assert before["status"] == "Session ended" and before["ended"]
+    assert pane.stop_and_wait()
+    assert window.store.list_sessions()[0] == before
+
+
+@pytest.mark.parametrize("answer", ["Save a copy…", "Close anyway", "Cancel"])
+def test_window_can_close_when_the_workspace_cannot_be_saved(pane, window, ui_workspace, notices, monkeypatch, tmp_path, answer):
+    copies = [ui_workspace.path, tmp_path / "copy.pint"]
+    home, ui_workspace.path = ui_workspace.path, tmp_path / "removed drive" / "integration.pint"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(copies.pop(0)), ""))
+    asked = []
+    def execute(prompt):
+        assert prompt.defaultButton() == prompt.escapeButton() == prompt.button(QMessageBox.Cancel)
+        asked.append(prompt.text())
+        next(button for button in prompt.buttons() if button.text().replace("&", "") == answer).click()
+    monkeypatch.setattr(QMessageBox, "exec", execute)
+    pane.worker.status.emit("Connected")
+    try:
+        closed = window.close()
+    finally:
+        ui_workspace.path = home
+    assert "removed drive" in asked[0] and "folder is missing" in asked[0]
+    if answer == "Cancel":
+        # Asking first means that nothing has been disconnected yet.
+        assert not closed and window.store.list_sessions()[0]["status"] == "Connected"
+        assert window.close() and len(asked) == 1
+    else:
+        assert closed and window.store._closed
+    if answer == "Save a copy…":
+        # The first choice already held a workspace, which must never be replaced.
+        assert [title for title, _text in notices] == ["Cannot save the copy"] and len(asked) == 2
+        restored = Workspace.open(tmp_path / "copy.pint", "integration passphrase")
+        assert [host.name for host in restored.hosts] == ["Core switch", "Archive", "Legacy console"]
+
+
+@pytest.mark.parametrize("whole_window", [True, False])
+def test_recording_that_cannot_be_finished_does_not_block_closing(pane, window, monkeypatch, whole_window):
+    def fail(*_):
+        raise RecordingError("The recording operation failed.")
+    monkeypatch.setattr(window.store, "finish_session", fail)
+    answers, asked = {}, []
+    def question(_parent, title, text, *_):
+        asked.append(title)
+        return answers.get(title, QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "question", question)
+    for answer in (QMessageBox.No, QMessageBox.Yes):
+        answers["Recording not finished"] = answer
+        window.close() if whole_window else window.close_session(window.session_tabs.indexOf(pane))
+        assert asked[-1] == "Recording not finished"
+        assert (window.store._closed if whole_window else pane not in window.sessions) is (answer == QMessageBox.Yes)
+
+
+@pytest.mark.parametrize("reason", ["another connection is stopping", "a recording cannot be finished"])
+def test_tab_still_works_when_the_window_stays_open_because(pane, window, ui_workspace, qt_app, monkeypatch, reason):
+    pane.worker.status.emit("Connected")
+    with monkeypatch.context() as patch:
+        if reason == "another connection is stopping":
+            other = SessionPane(window, ui_workspace.hosts[2])
+            window.sessions.append(other)
+            patch.setattr(other, "stop_and_wait", lambda: False)
+        else:
+            def fail(*_):
+                raise RecordingError("The recording operation failed.")
+            patch.setattr(window.store, "finish_session", fail)
+            patch.setattr(QMessageBox, "question", lambda *_: QMessageBox.No)
+        assert not window.close()
+    pane.worker.status.emit("Disconnected")
+    assert pane.state.text() == "Disconnected"
+    pane.reconnect()
+    pane.worker.status.emit("Connected")
+    pane.worker.output.emit("still here")
+    deadline = time.monotonic() + 5
+    while "still here" not in terminal_text(pane) and time.monotonic() < deadline:
+        qt_app.processEvents()
+        time.sleep(0.005)
+    assert "still here" in terminal_text(pane)
+    assert window.store.read_output(pane.session_id) == ["still here"]
+
+
+def test_tftp_folder_cannot_be_changed_while_it_is_served(window, tmp_path):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        window.tftp_port.setValue(probe.getsockname()[1])
+    window.tftp_root.setText(str(tmp_path))
+    browse = window.tftp_root.parentWidget().findChild(QPushButton)
+    controls = [window.tftp_root, browse, window.tftp_address, window.tftp_port]
+    window.tftp_toggle.click()
+    assert window.tftp_server and not any(control.isEnabled() for control in controls)
+    window.tftp_toggle.click()
+    assert not window.tftp_server and all(control.isEnabled() for control in controls)
+
+
+def test_mac_app_states_the_oldest_macos_it_can_start_on():
+    # Qt for Python 6.12 fails to load before macOS 15.4, without telling the user why.
+    spec = Path(__file__).parents[1] / "PiNT Terminal.spec"
+    assert "'LSMinimumSystemVersion': '15.4'" in spec.read_text(encoding="utf-8")
+
+
+def test_ending_a_session_reads_no_recordings_while_another_page_is_open(pane, window, monkeypatch):
+    pane.worker.output.emit("hello")
+    reads, list_sessions = [], window.store.list_sessions
+    monkeypatch.setattr(window.store, "list_sessions", lambda: reads.append(True) or list_sessions())
+    pane.worker.ended.emit()
+    assert not reads
+    window.show_page(2)
+    assert reads and window.record_view.toPlainText() == "hello"
+
+
+def test_serial_reconnect_leaves_the_devices_screen_alone(pane):
+    pane.host.protocol = "serial"
+    pane.worker.output.emit("\x1b[?1049hmenu")
+    pane.worker.status.emit("Connected")
+    pane.drain_output()
+    assert pane.terminal.screen.alternate and "menu" in terminal_text(pane)
+
+
+def test_heavy_output_is_drawn_in_short_updates_without_losing_any(pane):
+    lines = "".join(f"{number}\r\n" for number in range(30000))
+    for start in range(0, len(lines), 65536):
+        pane.worker.output.emit(lines[start:start + 65536])
+    updates, longest = 0, 0
+    while not pane._output_queue.empty() or pane._undrawn:
+        start = time.process_time()
+        pane.drain_output()
+        longest = max(longest, time.process_time() - start)
+        updates += 1
+    assert updates > 5 and longest < 0.5
+    assert terminal_text(pane) == lines.replace("\r\n", "\n").rstrip()
 
 
 @pytest.mark.parametrize("approve", [False, True])
@@ -568,6 +781,61 @@ def test_recordings_page_paginates_persistent_output(window, ui_workspace, qt_ap
     with RecordStore(ui_workspace.recordings_path, ui_workspace.key) as reopened:
         assert reopened.output_count(session_id) == 105
         assert reopened.list_sessions()[0]["status"] == "Disconnected"
+
+
+def test_one_damaged_recording_leaves_the_rest_usable(window, ui_workspace, notices, monkeypatch, tmp_path, qt_app):
+    sessions = [window.store.start_session(host) for host in ui_workspace.hosts]
+    for session_id in sessions:
+        window.store.append_output(session_id, "interface up\r\n")
+    with window.store.transaction():
+        connection = window.store._connection
+        connection.execute("UPDATE sessions SET payload=? WHERE id=?", (b"x" * 40, sessions[0]))
+        connection.execute("UPDATE outputs SET payload=? WHERE session_id=?", (b"x" * 40, sessions[1]))
+    window.show_page(2)
+    rows = {window.records.item(row, 0).text(): window.records.item(row, 2).text() for row in range(window.records.rowCount())}
+    assert len(rows) == 3 and rows["Damaged recording"] == "Unknown"
+    window.select_record(sessions[2])
+    assert window.record_view.toPlainText() == "interface up\n"
+    # The text of the last recording must not appear under the damaged one.
+    window.select_record(sessions[1])
+    assert notices[-1][0] == "Recording" and not window.record_view.toPlainText()
+    window.archive_query.setText("interface")
+    window.search_archive()
+    while window.archive_timer.isActive():
+        window.advance_archive_search()
+    assert window.archive_status.text() == "2 matching recordings • 1 could not be read"
+
+    exported = tmp_path / "export.pintbundle"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(exported), ""))
+    window.export_workspace()
+    title, text = notices[-1]
+    assert title == "Damaged recordings left out" and "still in this workspace" in text
+    assert "Damaged recording, started Unknown" in text and f"{ui_workspace.hosts[1].name}, started " in text
+    assert QApplication.overrideCursor() is None
+    restored = Workspace.import_bundle(exported, tmp_path / "restored.pint", "integration passphrase")
+    with RecordStore(restored.recordings_path, restored.key) as store:
+        assert [session["id"] for session in store.list_sessions()] == [sessions[2]]
+
+
+def test_failed_export_is_reported(window, notices, monkeypatch, tmp_path):
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(window.workspace.path), ""))
+    window.export_workspace()
+    assert notices[-1] == ("Export failed", "Choose a separate location for the portable bundle.")
+    assert window.statusBar().currentMessage() == "Export failed."
+    assert QApplication.overrideCursor() is None
+
+
+def test_pasted_line_break_is_left_out_of_a_new_passphrase(qt_app, monkeypatch, tmp_path):
+    answers = []
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_: (answers.pop(0), True))
+    answers[:] = ["pasted passphrase\n", "pasted passphrase"]
+    assert ask_password(None, "New workspace", True) == "pasted passphrase"
+    answers[:] = ["elevenchars\n", "elevenchars\n"]
+    with pytest.raises(ValueError, match="at least 12"):
+        ask_password(None, "New workspace", True)
+    answers[:] = ["pasted passphrase", "pasted passphrases"]
+    with pytest.raises(ValueError, match="do not match"):
+        ask_password(None, "New workspace", True)
 
 
 def test_recordings_render_edits_and_pager_cleanup_without_changing_raw_data(window, ui_workspace, qt_app, monkeypatch, tmp_path):

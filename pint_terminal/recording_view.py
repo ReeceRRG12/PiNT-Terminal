@@ -7,6 +7,7 @@ from PySide6.QtCore import QEvent, QTimer, Qt, Signal
 from PySide6.QtGui import QKeySequence, QTextCursor
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
+from .recordings import RecordingError
 from .transcript import TranscriptRenderer
 
 
@@ -19,6 +20,12 @@ def qt_position(text, position):
     return len(text[:position].encode("utf-16-le")) // 2
 
 
+def read_chunks(store, session_id, offset, limit=100):
+    """Read output, each chunk with the terminal width if it changed there."""
+    chunks, widths = store.read_output(session_id, offset, limit), store.widths(session_id)
+    return [(chunk, widths.get(position)) for position, chunk in enumerate(chunks, offset)]
+
+
 class RecordingView(QPlainTextEdit):
     find_requested = Signal()
     status = Signal(str)
@@ -26,32 +33,35 @@ class RecordingView(QPlainTextEdit):
 
     @staticmethod
     def search_archive(store, sessions, query):
-        """Yield one short preview per matching session, yielding control between chunks."""
+        """Yield None between chunks, then each session's index, first match and whether it is damaged."""
         pattern = re.compile(re.escape(query), re.IGNORECASE)
         for index, session_id in enumerate(sessions):
-            renderer = TranscriptRenderer()
-            count = store.output_count(session_id)
-            snippet = None
-            for offset in range(0, count, 100):
-                chunks = store.read_output(session_id, offset, min(100, count - offset))
-                for position, chunk in enumerate(chunks, offset + 1):
-                    renderer.feed(chunk)
-                    # Search finished lines only. A later chunk may overwrite the
-                    # unfinished line, even across a storage page boundary.
-                    text = renderer.drain()
-                    if position == count:
-                        text += renderer.current_line
-                    match = pattern.search(text)
-                    if match:
-                        start = max(text.rfind("\n", 0, match.start()) + 1, match.start() - 22)
-                        snippet = text[start:start + 128].partition("\n")[0]
-                        if start and text[start - 1] != "\n":
-                            snippet = "…" + snippet
-                        break
-                    yield None
-                if snippet is not None:
-                    break
-            yield index, snippet
+            try:
+                snippet = yield from RecordingView._search_session(store, session_id, pattern)
+            except RecordingError:
+                yield index, None, True
+            else:
+                yield index, snippet, False
+
+    @staticmethod
+    def _search_session(store, session_id, pattern):
+        renderer = TranscriptRenderer()
+        count = store.output_count(session_id)
+        for offset in range(0, count, 100):
+            chunks = read_chunks(store, session_id, offset, min(100, count - offset))
+            for position, (chunk, columns) in enumerate(chunks, offset + 1):
+                renderer.feed(chunk, columns)
+                # Search finished lines only. A later chunk may overwrite the
+                # unfinished line, even across a storage page boundary.
+                text = renderer.drain()
+                if position == count:
+                    text += renderer.current_line
+                match = pattern.search(text)
+                if match:
+                    start = max(text.rfind("\n", 0, match.start()) + 1, match.start() - 22)
+                    snippet = text[start:start + 128].partition("\n")[0]
+                    return snippet if not start or text[start - 1] == "\n" else "…" + snippet
+                yield None
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -89,14 +99,14 @@ class RecordingView(QPlainTextEdit):
         start = max((page for page in self._page_states if page <= offset), default=0)
         renderer = self._page_states[start].copy() if start in self._page_states else TranscriptRenderer()
         for page in range(start, offset, 100):
-            for chunk in self.store.read_output(self.session_id, page, min(100, offset - page)):
-                renderer.feed(chunk)
+            for chunk, columns in read_chunks(self.store, self.session_id, page, min(100, offset - page)):
+                renderer.feed(chunk, columns)
                 renderer.drain()
             self._page_states[page + 100] = renderer.copy()
         output = []
-        chunks = self.store.read_output(self.session_id, offset, 100)
-        for chunk in chunks:
-            renderer.feed(chunk)
+        chunks = read_chunks(self.store, self.session_id, offset)
+        for chunk, columns in chunks:
+            renderer.feed(chunk, columns)
             output.append(renderer.drain())
         output.append(renderer.current_line)
         if len(chunks) == 100:
@@ -137,8 +147,8 @@ class RecordingView(QPlainTextEdit):
         # remain incremental and no decrypted temporary file is written.
         count = self.store.output_count(self.session_id)
         for offset in range(0, count, 100):
-            for chunk in self.store.read_output(self.session_id, offset, min(100, count - offset)):
-                renderer.feed(chunk)
+            for chunk, columns in read_chunks(self.store, self.session_id, offset, min(100, count - offset)):
+                renderer.feed(chunk, columns)
                 output.append(renderer.drain())
                 yield
         output.append(renderer.current_line)
@@ -166,8 +176,8 @@ class RecordingView(QPlainTextEdit):
         for offset in range(0, count, 100):
             completed = []
             self._page_states.setdefault(offset, renderer.copy())
-            for chunk in self.store.read_output(self.session_id, offset, min(100, count - offset)):
-                renderer.feed(chunk)
+            for chunk, columns in read_chunks(self.store, self.session_id, offset, min(100, count - offset)):
+                renderer.feed(chunk, columns)
                 completed.append(renderer.drain())
                 yield
             text = "".join(completed)

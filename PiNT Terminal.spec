@@ -60,5 +60,6 @@ app = BUNDLE(
     icon=str(assets_path / 'pint-terminal.icns'),
     bundle_identifier='com.pinetworktools.terminal',
     version=release_version,
-    info_plist={'CFBundleVersion': release_version},
+    # Qt for Python needs a C++ library symbol that arrived in macOS 15.4.
+    info_plist={'CFBundleVersion': release_version, 'LSMinimumSystemVersion': '15.4'},
 )

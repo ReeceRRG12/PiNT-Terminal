@@ -1,13 +1,17 @@
 import asyncio
 from pathlib import Path
+import socket
+import struct
+import time
 
 import asyncssh
 import pytest
 import telnetlib3
 
+from pint_terminal import transport
 from pint_terminal.models import Host
 from pint_terminal.transfers import TransferClient
-from pint_terminal.transport import (SessionWorker, UnknownHostKey, ChangedHostKey,
+from pint_terminal.transport import (LoginRefused, SessionWorker, UnknownHostKey, ChangedHostKey,
                                      connect_ssh, trust_host_key, _match_known_hosts)
 
 
@@ -175,20 +179,26 @@ async def test_ssh_terminal_output_and_dimensions(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_telnet_iac_negotiation_and_output(tmp_path):
+async def test_telnet_iac_negotiation_and_output(tmp_path, monkeypatch):
+    # The device must be told the window's size, even if PiNT was started from a terminal.
+    monkeypatch.setattr("telnetlib3.accessories.is_a_tty", lambda: True)
+    sizes = []
     async def shell(reader, writer):
+        sizes.append((str(writer.get_extra_info("cols")), str(writer.get_extra_info("rows"))))
         writer.write("login: ")
         await writer.drain()
         writer.close()
     server = await telnetlib3.create_server(host="127.0.0.1", port=0, shell=shell, connect_maxwait=0.1)
     host = Host(name="Telnet", address="127.0.0.1", protocol="telnet", port=server.sockets[0].getsockname()[1], auto_reconnect=False)
     worker = SessionWorker(host, tmp_path / "known_hosts")
+    worker.resize(97, 41)
     output = []
     worker.output.connect(output.append)
     try:
         await worker._session()
         assert "login: " in "".join(output)
         assert "\xff" not in "".join(output)
+        assert sizes == [("97", "41")]
     finally:
         if worker._connection:
             worker._connection.close()
@@ -245,3 +255,559 @@ async def test_connection_timeout_is_explained(tmp_path):
     await worker._run_sessions()
     assert errors == ["The connection timed out."]
     assert worker._final_status == "Disconnected: The connection timed out."
+
+
+def reset(connection):
+    """Drop TCP with a reset, as a rebooted device or a lost link would."""
+    sock = connection.get_extra_info("socket")
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    connection.abort()
+
+
+class DroppingServer(PasswordServer):
+    """Ends the connection on a wrong password instead of refusing the login."""
+
+    attempts, how = None, None
+
+    def connection_made(self, connection):
+        self.connection = connection
+
+    def validate_password(self, username, password):
+        self.attempts.append(password)
+        if self.how == "message":
+            raise asyncssh.ProtocolError("Too many authentication failures")
+        if self.how == "lost message":
+            raise asyncssh.ConnectionLost("The connection is closed by SSH Server")
+        self.connection._transport.close() if self.how == "close" else reset(self.connection._transport)
+        return False
+
+
+async def ssh_worker(tmp_path, server_factory, **kwargs):
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    server = await asyncssh.create_server(server_factory, "127.0.0.1", 0, server_host_keys=[key], **kwargs)
+    host = Host(name="Test", address="127.0.0.1", port=server.get_port(), username="tester", password="correct")
+    known = tmp_path / "known_hosts"
+    trust_host_key(host, known, key.export_public_key().decode())
+    worker = SessionWorker(host, known)
+    worker._loop = asyncio.get_running_loop()
+    return server, worker
+
+
+async def until(condition, timeout=8):
+    async with asyncio.timeout(timeout):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how, reason", [
+    ("message", "Too many authentication failures"),
+    ("lost message", "The connection is closed by SSH Server"),
+    ("close", "Check the saved login details"),
+    ("reset", "Connection reset by peer"),
+])
+async def test_password_is_not_resent_after_the_device_drops_a_login(tmp_path, how, reason):
+    attempts = []
+    factory = type("Server", (DroppingServer,), {"attempts": attempts, "how": how})
+    server, worker = await ssh_worker(tmp_path, factory)
+    worker.host.password = "wrong"
+    statuses, errors = [], []
+    worker.status.connect(statuses.append)
+    worker.error.connect(errors.append)
+    try:
+        await asyncio.wait_for(worker._run_sessions(), 5)
+        assert attempts == ["wrong"]
+        assert statuses == ["Connecting"]
+        assert len(errors) == 1 and (reason in errors[0] or how == "reset")
+        assert worker._final_status == f"Connection failed: {errors[0]}"
+        with pytest.raises(LoginRefused):
+            await connect_ssh(worker.host, worker.known_hosts)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_slow_login_is_given_time_and_never_resent(tmp_path, monkeypatch):
+    attempts, seconds = [], [0.6]
+    class SlowServer(PasswordServer):
+        async def validate_password(self, username, password):
+            attempts.append(password)
+            await asyncio.sleep(seconds[0])
+            return super().validate_password(username, password)
+    monkeypatch.setattr(transport, "_ANSWER_SECONDS", 0.3)
+    server, worker = await ssh_worker(tmp_path, SlowServer)
+    errors = []
+    worker.error.connect(errors.append)
+    try:
+        connection = await connect_ssh(worker.host, worker.known_hosts)
+        connection.close()
+        await connection.wait_closed()
+        attempts.clear()
+        seconds[0] = 30
+        monkeypatch.setattr(transport, "_LOGIN_SECONDS", 0.5)
+        await asyncio.wait_for(worker._run_sessions(), 5)
+        assert attempts == ["correct"]
+        assert errors == ["The device did not answer the login in time."]
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_device_that_never_answers_times_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(transport, "_ANSWER_SECONDS", 0.3)
+    closed = asyncio.Event()
+    async def silent(reader, writer):
+        await reader.read()
+        writer.close()
+        closed.set()
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    host = Host(name="Test", address="127.0.0.1", port=server.sockets[0].getsockname()[1], password="secret")
+    try:
+        async with asyncio.timeout(5):
+            with pytest.raises(TimeoutError):
+                await connect_ssh(host, tmp_path / "known_hosts")
+            await closed.wait()
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_connection_lost_before_login_is_retried(tmp_path):
+    connections = []
+    async def hang_up(_reader, writer):
+        connections.append(1)
+        writer.close()
+    server = await asyncio.start_server(hang_up, "127.0.0.1", 0)
+    host = Host(name="Test", address="127.0.0.1", port=server.sockets[0].getsockname()[1], password="secret")
+    worker = SessionWorker(host, tmp_path / "known_hosts")
+    worker._loop = asyncio.get_running_loop()
+    task = worker._task = asyncio.create_task(worker._run_sessions())
+    try:
+        await until(lambda: len(connections) >= 2)
+    finally:
+        worker.disconnect()
+        await task
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how, ending", [
+    ("close", "Session ended"),
+    ("message", "Session ended: The connection is closed by SSH Server"),
+    ("empty message", "Session ended"),
+    ("reset", None),
+    ("silence", None),
+])
+async def test_only_a_lost_session_reconnects(tmp_path, monkeypatch, how, ending):
+    connect = asyncssh.connect
+    monkeypatch.setattr(asyncssh, "connect", lambda **options: connect(**{**options, "keepalive_interval": 0.1}))
+    sessions = []
+    async def shell(process):
+        connection = process.channel.get_connection()
+        sessions.append(connection)
+        process.stdout.write("switch# ")
+        if len(sessions) == 1:
+            await process.stdin.readline()
+            # Many network devices end the connection on logout without closing the SSH channel.
+            if "message" in how:
+                reason = "The connection is closed by SSH Server" if how == "message" else ""
+                connection._send_disconnect(asyncssh.DISC_CONNECTION_LOST, reason, "en")
+                connection._force_close(None)
+            elif how == "silence":
+                connection._transport.pause_reading()
+            else:
+                connection._transport.close() if how == "close" else reset(connection._transport)
+        await asyncio.sleep(30)
+    server, worker = await ssh_worker(tmp_path, PasswordServer, process_factory=shell)
+    output, statuses = [], []
+    worker.output.connect(output.append)
+    worker.status.connect(statuses.append)
+    task = worker._task = asyncio.create_task(worker._run_sessions())
+    try:
+        await until(lambda: "switch# " in "".join(output))
+        worker.send("exit\n")
+        if ending:
+            await asyncio.wait_for(task, 5)
+            assert worker._final_status == ending
+            assert statuses == ["Connecting", "Connected"] and len(sessions) == 1
+        else:
+            await until(lambda: len(sessions) == 2)
+            assert statuses[2].startswith("Reconnecting in 1s: ")
+    finally:
+        worker.disconnect()
+        await asyncio.wait_for(task, 5)
+        for connection in sessions:
+            connection.abort()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how, reason", [
+    ("close", "."),
+    ("reset", "."),
+    ("message", ": No free vty lines"),
+    ("message before", ": No free vty lines"),
+    ("refuse", ": Session refused"),
+    ("silence", None),
+])
+async def test_password_is_not_resent_after_a_login_that_opens_no_terminal(tmp_path, monkeypatch, how, reason):
+    real_connect = asyncssh.connect
+    async def connect(**options):
+        connection = await real_connect(**{**options, "keepalive_interval": 0.1})
+        if how == "message before":
+            connection._force_close(asyncssh.ConnectionLost("No free vty lines"))
+        return connection
+    monkeypatch.setattr(asyncssh, "connect", connect)
+    logins = []
+    class Server(PasswordServer):
+        def connection_made(self, connection):
+            self.connection = connection
+        def validate_password(self, username, password):
+            logins.append(password)
+            return super().validate_password(username, password)
+        def session_requested(self):
+            if how == "silence":
+                self.connection._transport.pause_reading()
+                return asyncio.sleep(30, False)
+            if how == "message":
+                self.connection._send_disconnect(asyncssh.DISC_CONNECTION_LOST, "No free vty lines", "en")
+                self.connection._force_close(None)
+            elif how != "refuse":
+                self.connection._transport.close() if how == "close" else reset(self.connection._transport)
+            return False
+    server, worker = await ssh_worker(tmp_path, Server)
+    statuses, errors = [], []
+    worker.status.connect(statuses.append)
+    worker.error.connect(errors.append)
+    task = worker._task = asyncio.create_task(worker._run_sessions())
+    try:
+        if reason is None:  # The link was lost, so trying again is right.
+            await until(lambda: len(logins) == 2)
+            return
+        await asyncio.wait_for(task, 5)
+        assert logins == ["correct"] and statuses == ["Connecting"]
+        assert errors == ["The device accepted the login but did not open a terminal" + reason]
+        assert worker._final_status == f"Connection failed: {errors[0]}"
+    finally:
+        worker.disconnect()
+        await task
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_output_ending_without_a_closed_channel_is_a_logout(tmp_path, monkeypatch):
+    async def shell(process):
+        process.stdout.write("bye\r\n")
+        process.stdout.write_eof()
+        await asyncio.sleep(30)
+    real_wait_for = asyncio.wait_for
+    monkeypatch.setattr(asyncio, "wait_for", lambda task, timeout: real_wait_for(task, 0.2 if timeout == 5 else timeout))
+    server, worker = await ssh_worker(tmp_path, PasswordServer, process_factory=shell)
+    try:
+        assert await worker._session() == "Session ended"
+    finally:
+        worker._connection.abort()
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_window_resized_while_connecting_is_sent_to_the_device(tmp_path):
+    sizes = []
+    async def shell(process):
+        sizes.append(process.get_terminal_size()[:2])
+        try:
+            await process.stdin.read()
+        except asyncssh.TerminalSizeChanged as change:
+            sizes.append((change.width, change.height))
+        process.exit(0)
+    server, worker = await ssh_worker(tmp_path, PasswordServer, process_factory=shell)
+    worker.resize(80, 24)
+    create_process = asyncssh.SSHClientConnection.create_process
+    async def resized(connection, *args, **kwargs):
+        process = await create_process(connection, *args, **kwargs)
+        worker.resize(132, 50)
+        await asyncio.sleep(0)
+        return process
+    asyncssh.SSHClientConnection.create_process = resized
+    try:
+        assert await asyncio.wait_for(worker._session(), 5) == "Session ended (exit 0)"
+        assert sizes == [(80, 24), (132, 50)]
+    finally:
+        asyncssh.SSHClientConnection.create_process = create_process
+        worker._connection.close()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_personal_ssh_config_does_not_change_a_saved_device(tmp_path, monkeypatch):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    # The first line is valid for OpenSSH but not for AsyncSSH.
+    config.write_text("ServerAliveInterval 1m\nHost 127.0.0.1\n  Port 1\n  User someone-else\n")
+    server, worker = await ssh_worker(tmp_path, PasswordServer)
+    try:
+        connection = await connect_ssh(worker.host, worker.known_hosts)
+        assert connection.get_extra_info("username") == "tester"
+        connection.close()
+        await connection.wait_closed()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chosen_key", [False, True])
+async def test_saved_password_is_offered_before_default_keys(tmp_path, monkeypatch, chosen_key):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    folder = tmp_path / ".ssh"
+    folder.mkdir()
+    for name, kind in [("id_ed25519", "ssh-ed25519"), ("id_ecdsa", "ecdsa-sha2-nistp256"), ("id_rsa", "ssh-rsa")]:
+        asyncssh.generate_private_key(kind).write_private_key(folder / name)
+    tried = []
+    class Server(PasswordServer):
+        def public_key_auth_supported(self):
+            return True
+        def validate_public_key(self, username, key):
+            tried.append("key")
+            return False
+        def validate_password(self, username, password):
+            tried.append("password")
+            return super().validate_password(username, password)
+    server, worker = await ssh_worker(tmp_path, Server)
+    if chosen_key:
+        worker.host.key_path = str(folder / "id_ed25519")
+    try:
+        connection = await connect_ssh(worker.host, worker.known_hosts)
+        connection.close()
+        await connection.wait_closed()
+        assert tried == (["key", "password"] if chosen_key else ["password"])
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kinds", [("password", "keyboard"), ("password",), ("keyboard",)], ids=" and ".join)
+async def test_refused_password_is_sent_only_once_while_a_key_works(tmp_path, monkeypatch, kinds):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    monkeypatch.setattr(transport, "_KEY_LOGINS", set())
+    (tmp_path / ".ssh").mkdir()
+    asyncssh.generate_private_key("ssh-ed25519").write_private_key(tmp_path / ".ssh" / "id_ed25519")
+    sent, hang_up = [], []
+    class Server(PasswordServer):
+        def connection_made(self, connection):
+            self.connection = connection
+        def password_auth_supported(self):
+            return "password" in kinds
+        def kbdint_auth_supported(self):
+            return "keyboard" in kinds
+        def get_kbdint_challenge(self, *_args):
+            return "", "", "en", [("Password: ", False)]
+        def validate_kbdint_response(self, username, responses):
+            return self.validate_password(username, *responses)
+        def validate_password(self, username, password):
+            sent.append(password)
+            return super().validate_password(username, password)
+        def public_key_auth_supported(self):
+            return True
+        def validate_public_key(self, _username, _key):
+            if hang_up:
+                raise asyncssh.ProtocolError("Too many authentication failures")
+            return True
+    server, worker = await ssh_worker(tmp_path, Server)
+    async def connect(password):
+        worker.host.password = password
+        connection = await connect_ssh(worker.host, worker.known_hosts)
+        connection.close()
+        await connection.wait_closed()
+    try:
+        for _ in range(3):
+            await connect("old")
+        assert sent == ["old"]
+        # One that works is still sent first every time.
+        await connect("correct")
+        await connect("correct")
+        assert sent == ["old", "correct", "correct"]
+        # Too many keys for the device: go back to starting with the password.
+        hang_up.append(True)
+        with pytest.raises(LoginRefused):
+            await connect("old")
+        assert sent == ["old", "correct", "correct"]
+        hang_up.clear()
+        await connect("old")
+        assert sent == ["old", "correct", "correct", "old"]
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted, password, expected", [
+    ("chosen", "", ["chosen"]),
+    ("agent", "", ["chosen", "agent"]),
+    ("password", "correct", ["chosen", "password"]),
+])
+async def test_chosen_key_is_offered_before_the_agents_keys(tmp_path, monkeypatch, accepted, password, expected):
+    chosen, other = (asyncssh.generate_private_key("ssh-ed25519") for _ in range(2))
+    chosen.write_private_key(tmp_path / "chosen")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "agent")
+    agents = []
+    class Agent:
+        def __init__(self, path=""):
+            self.path, self.closed = path, False
+            agents.append(self)
+        async def get_keys(self, identities=None):
+            if self.path:
+                await asyncio.sleep(30)  # An agent can wait for its owner to unlock it.
+            return [pair for pair in asyncssh.load_keypairs([other]) if not identities or pair.public_data in identities]
+        def close(self):
+            self.closed = True
+        async def wait_closed(self):
+            pass
+    async def connect_agent():
+        return Agent()
+    monkeypatch.setattr("asyncssh.connection.SSHAgentClient", Agent)
+    monkeypatch.setattr(asyncssh, "connect_agent", connect_agent)
+    tried = []
+    class Server(PasswordServer):
+        def public_key_auth_supported(self):
+            return True
+        def validate_public_key(self, username, key):
+            name = "chosen" if key == chosen.convert_to_public() else "agent"
+            if name not in tried:  # An accepted key is checked again when it signs.
+                tried.append(name)
+            return name == accepted
+        def validate_password(self, username, password):
+            tried.append("password")
+            return super().validate_password(username, password)
+    server, worker = await ssh_worker(tmp_path, Server)
+    worker.host.key_path, worker.host.password = str(tmp_path / "chosen"), password
+    try:
+        connection = await asyncio.wait_for(connect_ssh(worker.host, worker.known_hosts), 5)
+        connection.close()
+        await connection.wait_closed()
+        assert tried == expected
+        assert agents and all(agent.closed for agent in agents)
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_reconnect_status_explains_the_failure(tmp_path):
+    worker = SessionWorker(Host(name="Test", address="missing.example"), tmp_path / "known_hosts")
+    worker._loop = asyncio.get_running_loop()
+    async def unreachable():
+        raise OSError("nodename nor servname provided, or not known")
+    worker._session = unreachable
+    statuses = []
+    def status(text):
+        statuses.append(text)
+        if text.startswith("Reconnecting"):
+            worker.disconnect()
+    worker.status.connect(status)
+    worker._task = asyncio.create_task(worker._run_sessions())
+    await asyncio.wait_for(worker._task, 5)
+    assert statuses == ["Connecting", "Reconnecting in 1s: nodename nor servname provided, or not known"]
+
+
+async def telnet_session(tmp_path, device, on_output=None):
+    """Run a session against a device that never negotiates, and return its output and result."""
+    server = await asyncio.start_server(device, "127.0.0.1", 0)
+    host = Host(name="Telnet", address="127.0.0.1", protocol="telnet", auto_reconnect=False,
+                port=server.sockets[0].getsockname()[1])
+    worker = SessionWorker(host, tmp_path / "known_hosts")
+    worker._loop = asyncio.get_running_loop()
+    output = []
+    def receive(text):
+        output.append(text)
+        if on_output:
+            on_output(worker, text)
+    worker.output.connect(receive)
+    try:
+        result = await asyncio.wait_for(worker._session(), 30)
+    finally:
+        if worker._connection:
+            worker._connection.close()
+        server.close()
+        await server.wait_closed()
+    return output, result
+
+
+@pytest.mark.asyncio
+async def test_telnet_text_is_utf8_without_binary_negotiation(tmp_path):
+    typed = []
+    async def device(reader, writer):
+        writer.write("Zürich 21°C £# ".encode())
+        while not (typed and typed[-1].endswith(b"\r")):
+            data = await reader.read(100)
+            typed.append(data.rpartition(b"\xff")[2] if b"\xff" in data else data)
+        writer.close()
+    output, result = await telnet_session(tmp_path, device,
+                                          lambda worker, text: worker.send("£5\r") if "#" in text else None)
+    assert "".join(output) == "Zürich 21°C £# "
+    assert b"".join(typed).endswith("£5\r".encode())
+    assert result == "Session ended"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_telnet_attempt_releases_the_line(tmp_path):
+    opened, released = asyncio.Event(), asyncio.Event()
+    async def device(reader, writer):
+        opened.set()
+        await reader.read()
+        writer.close()
+        released.set()
+    server = await asyncio.start_server(device, "127.0.0.1", 0)
+    worker = SessionWorker(Host(name="Console server", address="127.0.0.1", protocol="telnet",
+                                port=server.sockets[0].getsockname()[1]), tmp_path / "known_hosts")
+    worker._loop = asyncio.get_running_loop()
+    statuses = []
+    worker.status.connect(statuses.append)
+    task = worker._task = asyncio.create_task(worker._run_sessions())
+    try:
+        await asyncio.wait_for(opened.wait(), 5)
+        worker.disconnect()
+        await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(released.wait(), 2)
+        assert statuses == ["Connecting"]
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_split_telnet_character_does_not_end_the_session(tmp_path):
+    async def device(_reader, writer):
+        line = "─".encode()
+        for part in (b"table ", line[:1], line[1:2], line[2:] + b" done"):
+            writer.write(part)
+            await writer.drain()
+            await asyncio.sleep(0.1)
+        writer.close()
+    output, result = await telnet_session(tmp_path, device)
+    assert "".join(output) == "table ─ done"
+    assert result == "Session ended"
+
+
+@pytest.mark.asyncio
+async def test_large_telnet_output_is_complete_and_sent_on_in_blocks(tmp_path):
+    text = "".join(f"{number:06d} Zürich ─ interface counters\r\n" for number in range(50000))
+    async def device(_reader, writer):
+        writer.write(text.encode())
+        await writer.drain()
+        writer.close()
+    started = time.process_time()
+    output, _ = await telnet_session(tmp_path, device)
+    assert "".join(output) == text
+    assert max(map(len, output)) <= 65536
+    # Normally about 0.1 seconds. Small reads need more than 5.
+    assert time.process_time() - started < 3

@@ -467,10 +467,10 @@ def native_ui():
         window = MainWindow(workspace, demo=True)
         window.show()
         old, new = [asyncssh.generate_private_key("ssh-ed25519") for _ in range(2)]
-        trust_host_key(host, window.known_hosts_path, old.export_public_key().decode())
-        workspace.settings["known_hosts"] = window.known_hosts_path.read_text()
+        trust_host_key(host, window.known_hosts, old.export_public_key().decode())
+        workspace.settings["known_hosts"] = window.known_hosts.read_text()
         workspace.save()
-        verifier = _HostKeyClient(window.known_hosts_path)
+        verifier = _HostKeyClient(window.known_hosts)
         verifier.validate_host_public_key(host.address, "192.0.2.10", 22, new)
         change = verifier.problem
         errors, captured = [], []
@@ -488,10 +488,10 @@ def native_ui():
                 if prompt:
                     prompt.reject()
         QTimer.singleShot(300, cancel_prompt)
-        previous = window.known_hosts_path.read_bytes()
+        previous = window.known_hosts.read_bytes()
         assert not window.confirm_changed_key(host, change)
         assert not errors, errors
-        assert captured and window.known_hosts_path.read_bytes() == previous
+        assert captured and window.known_hosts.read_bytes() == previous
         native_v040(window, app, folder)
         native_v050(window, app, folder)
         native_v060(app, folder)

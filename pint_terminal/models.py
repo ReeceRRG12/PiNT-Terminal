@@ -15,6 +15,11 @@ SERIAL_FLOW_CONTROL = {"none": "None", "rtscts": "RTS/CTS", "xonxoff": "XON/XOFF
 SERIAL_FIELDS = {"baud_rate", "data_bits", "parity", "stop_bits", "flow_control"}
 
 
+def one_line(text: str) -> str:
+    """Drop a line break that was pasted unseen into a hidden password field."""
+    return "".join(text.splitlines())
+
+
 def validate_serial_settings(*, baud_rate, data_bits, parity, stop_bits, flow_control) -> None:
     if type(baud_rate) is not int or not 1 <= baud_rate <= 4_000_000:
         raise ValueError("Enter a baud rate between 1 and 4,000,000.")

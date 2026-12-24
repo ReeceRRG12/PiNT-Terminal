@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 from dataclasses import replace
-from html import escape
 import os
 from pathlib import Path
 from datetime import datetime
@@ -11,7 +11,9 @@ import posixpath
 import queue
 import sys
 import tempfile
+import time
 
+from asyncssh import PermissionDenied
 from PySide6.QtCore import Qt, QThread, Signal, QSignalBlocker, QTimer, QSettings, QSize, QUrl, QItemSelectionModel
 from PySide6.QtGui import QFont, QCloseEvent, QAction, QKeySequence, QIcon, QDesktopServices, QTextOption
 from PySide6.QtWidgets import (
@@ -24,14 +26,14 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
-from .models import SERIAL_FLOW_CONTROL, Group, Host
+from .models import SERIAL_FLOW_CONTROL, Group, Host, one_line
 from .dialogs import GroupDialog, HostDialog, SerialQuickConnectDialog
 from .vault import Workspace
-from .recordings import RecordStore
+from .recordings import RecordingError, RecordStore
 from .recording_view import RecordingView
 from .terminal import TerminalWidget
-from .transport import ChangedHostKey, SessionWorker, replace_host_key, trust_host_key
-from .transfers import TransferClient, UnknownHostKey
+from .transport import ChangedHostKey, LoginRefused, SessionWorker, TrustedKeys, error_text, replace_host_key, trust_host_key
+from .transfers import TransferClient, UnknownHostKey, readable
 from .transfer_queue import TransferQueue, Transfer
 from .transfer_ui import TransferFileItem, format_modified, format_size, reveal_file
 from .tftp import TFTPServer
@@ -39,7 +41,7 @@ from .theme import DEFAULT_THEME, apply_theme
 from .appearance import SettingsDialog, reduced_motion, saved_theme
 from .update_ui import UpdateNotice, checks_enabled
 from .icons import icon
-from .shell import Sidebar, FileDelegate, ProtocolDelegate, brand, button, detail_rows, divider, label
+from .shell import Sidebar, FileDelegate, ProtocolDelegate, StatusLabel, brand, button, detail_rows, divider, label, literal
 
 
 def table(headers):
@@ -71,17 +73,24 @@ def selected_data(widget):
     return widget.item(row, 0).data(Qt.UserRole) if row >= 0 and widget.item(row, 0) else None
 
 
+def start_time(record):
+    if not record["started"]:
+        return "Unknown"
+    return datetime.fromisoformat(record["started"]).astimezone().strftime("%d %b %Y  %H:%M:%S")
+
+
 def ask_password(parent, title, create=False):
     password, ok = QInputDialog.getText(parent, title, "Workspace passphrase:", QLineEdit.Password)
     if not ok:
         return None
     if create:
+        password = one_line(password)
         if len(password) < 12:
             raise ValueError("Use a passphrase of at least 12 characters.")
         again, ok = QInputDialog.getText(parent, title, "Confirm passphrase:", QLineEdit.Password)
         if not ok:
             return None
-        if password != again:
+        if password != one_line(again):
             raise ValueError("The passphrases do not match.")
     return password
 
@@ -173,6 +182,7 @@ class Job(QThread):
 
 
 class SessionPane(QWidget):
+    _DRAW_SECONDS = 0.01
     storage_error = Signal(str)
 
     def __init__(self, main, host, demo=False):
@@ -189,6 +199,7 @@ class SessionPane(QWidget):
         self.approval_reconnect_timer.setInterval(200)
         self.approval_reconnect_timer.timeout.connect(self.reconnect)
         self._output_queue = queue.Queue(maxsize=16)
+        self._undrawn = ""
         self.storage_error.connect(self.recording_failed)
         self.output_timer = QTimer(self)
         self.output_timer.setInterval(16)
@@ -198,11 +209,12 @@ class SessionPane(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         controls = QHBoxLayout()
         controls.setContentsMargins(12, 8, 12, 8)
-        self.state = label("Ready", "muted")
         if host.protocol == "serial":
+            self.state = label("Ready", "muted")
             self.state.setWordWrap(True)
-        controls.addWidget(self.state)
-        controls.addStretch()
+        else:
+            self.state = StatusLabel("Ready")
+        controls.addWidget(self.state, 1)
         controls.addWidget(label("●  Encrypted recording", "eyebrow"))
         controls.addWidget(button("Select all", self.select_all))
         controls.addWidget(button("Find…", self.show_find, glyph="search"))
@@ -286,10 +298,11 @@ class SessionPane(QWidget):
         if self.worker and self.worker.isRunning():
             return
         self._connection_requested = True
-        self.worker = SessionWorker(self.host, self.main.known_hosts_path, self)
+        self.worker = SessionWorker(self.host, self.main.known_hosts, self)
         # Persist synchronously in the transport thread. Only rendering is queued,
         # so closing a window cannot discard output waiting for the GUI event loop.
         self.worker.output.connect(self.enqueue_output, Qt.DirectConnection)
+        self.worker.status.connect(self.enqueue_connection, Qt.DirectConnection)
         self.worker.status.connect(self.status_changed)
         self.worker.error.connect(self.show_error)
         self.worker.host_key.connect(self.unknown_key)
@@ -302,27 +315,43 @@ class SessionPane(QWidget):
 
     def enqueue_output(self, data):
         try:
-            self.main.store.append_output(self.session_id, data)
+            self.main.store.append_output(self.session_id, data, self.worker.columns)
         except Exception as exc:
             self.worker.disconnect()
             self.storage_error.emit(str(exc))
             return
+        self._enqueue(data)
+
+    def enqueue_connection(self, status):
+        """Mark where a new connection's output starts. None stands for the marker."""
+        # A serial device doesn't know the port was closed, so its screen carries on.
+        if status == "Connected" and self.host.protocol != "serial":
+            self._enqueue(None)
+
+    def _enqueue(self, item):
         while not self._closing:
             try:
-                self._output_queue.put(data, timeout=0.05)
+                self._output_queue.put(item, timeout=0.05)
                 return
             except queue.Full:
                 continue
 
     def drain_output(self):
+        """Draw waiting output for a few milliseconds, so the window stays responsive."""
         if self.closed_record:
             return
-        for _ in range(4):
-            try:
-                data = self._output_queue.get_nowait()
-            except queue.Empty:
-                break
-            self.terminal.feed(data)
+        deadline = time.monotonic() + self._DRAW_SECONDS
+        while (remaining := deadline - time.monotonic()) > 0:
+            if not self._undrawn:
+                try:
+                    self._undrawn = self._output_queue.get_nowait()
+                except queue.Empty:
+                    return
+            if self._undrawn is None:
+                self.terminal.start_session()
+                self._undrawn = ""
+            else:
+                self._undrawn = self.terminal.feed(self._undrawn, remaining)
 
     def receive(self, data):
         try:
@@ -332,12 +361,16 @@ class SessionPane(QWidget):
             self.recording_failed(str(exc))
 
     def status_changed(self, status):
+        self.state.setText(self.recording_error or status)
+        if status != "Connected":
+            self.state.setToolTip(literal(self.state.text()))
+        elif self.host.protocol == "serial":
+            self.state.setToolTip(f"{self.host.address} • {self.host.baud_rate} baud • {self.host.serial_format}")
+        else:
+            self.state.setToolTip("")
+        self.terminal.set_connected(status.lower() == "connected")
         if self.closed_record:
             return
-        if self.host.protocol == "serial" and status == "Connected":
-            self.state.setToolTip(f"{self.host.address} • {self.host.baud_rate} baud • {self.host.serial_format}")
-        self.state.setText(self.recording_error or status)
-        self.terminal.set_connected(status.lower() == "connected")
         try:
             self.main.store.event(self.session_id, status)
             self.main.store.set_session_status(self.session_id, self.recording_error or status)
@@ -348,7 +381,7 @@ class SessionPane(QWidget):
         if self.closed_record:
             return
         self.state.setText(error)
-        self.state.setToolTip(error)
+        self.state.setToolTip(literal(error))
         self.terminal.set_connected(False)
 
     def unknown_key(self, fingerprint, public_key):
@@ -393,15 +426,15 @@ class SessionPane(QWidget):
 
     def reconnect(self):
         self.approval_reconnect_timer.stop()
-        if self.closed_record:
-            return
+        # A tab stays open if closing it, or the window, was started and not completed.
+        self.closed_record = self._closing = False
+        self.output_timer.start()
         try:
             self.main.store.event(self.session_id, "Manual reconnect requested")
         except Exception as exc:
             self.recording_failed(str(exc))
             return
         self.recording_error = None
-        self._closing = False
         self._connection_requested = True
         if self.worker and self.worker.isRunning():
             self.worker.reconnect()
@@ -420,9 +453,9 @@ class SessionPane(QWidget):
         self.disconnect()
         stopped = not self.worker or self.worker.wait(4000)
         if stopped:
-            self.output_timer.stop()
             self.drain_output()
             self.main.store.finish_session(self.session_id, "Disconnected")
+            self.output_timer.stop()
             self.closed_record = True
         return stopped
 
@@ -438,10 +471,7 @@ class MainWindow(QMainWindow):
         self.update_notice = None
         self.reduce_motion = reduced_motion(settings)
         self.store = RecordStore(workspace.recordings_path, workspace.key)
-        self.runtime_dir = tempfile.TemporaryDirectory(prefix="pint-runtime-")
-        self.known_hosts_path = Path(self.runtime_dir.name) / "known_hosts"
-        self.known_hosts_path.write_text(workspace.settings.get("known_hosts", ""), encoding="utf-8")
-        os.chmod(self.known_hosts_path, 0o600)
+        self.known_hosts = TrustedKeys(workspace.settings.get("known_hosts", ""))
         self.jobs = []
         self.sessions = []
         self.tftp_server = None
@@ -745,7 +775,7 @@ class MainWindow(QMainWindow):
             return
         title = host.name if host else group.name
         self.detail_title.setText(self.detail_title.fontMetrics().elidedText(title, Qt.ElideRight, 176))
-        self.detail_title.setToolTip(f"<qt>{escape(title)}</qt>")
+        self.detail_title.setToolTip(literal(title))
         if host and host.protocol == "serial":
             self.connect_button.setText("Connect")
             self.detail_body.setHtml(detail_rows([
@@ -981,8 +1011,9 @@ class MainWindow(QMainWindow):
         try:
             stopped = pane.stop_and_wait()
         except Exception as exc:
-            QMessageBox.warning(self, "Cannot close session safely", str(exc))
-            return
+            if not self.close_unfinished(exc):
+                return
+            stopped = True
         if not stopped:
             QMessageBox.warning(self, "Session is stopping", "The connection is still closing. Try again in a moment.")
             return
@@ -990,13 +1021,20 @@ class MainWindow(QMainWindow):
         self.sessions.remove(pane)
         pane.deleteLater()
 
+    def close_unfinished(self, problem):
+        """A recording that cannot be finished must not keep its tab or the window open for good."""
+        return QMessageBox.question(
+            self, "Recording not finished",
+            f"{problem}\n\nOutput already in the recordings file is kept, but not when or how the session ended. Close anyway?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
     def confirm_key(self, host, fingerprint, public_key):
         answer = QMessageBox.question(self, "Verify SSH host key", f"First connection to {host.address}:{host.port}\n\n"
             f"Host key fingerprint:\n{fingerprint}\n\nVerify this fingerprint with the device administrator before trusting it.\nTrust this key in this workspace?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return False
-        return self.save_host_key(lambda path: trust_host_key(host, path, public_key))
+        return self.save_host_key(lambda keys: trust_host_key(host, keys, public_key))
 
     def confirm_changed_key(self, host, change):
         if not change.public_key:
@@ -1019,46 +1057,26 @@ class MainWindow(QMainWindow):
         prompt.exec()
         if prompt.clickedButton() != replace_button:
             return False
-        return self.save_host_key(lambda path: replace_host_key(host, path, change))
+        return self.save_host_key(lambda keys: replace_host_key(host, keys, change))
 
     def save_host_key(self, update):
         # Stage trust separately so active connections cannot see an approval
         # until it has been saved in the encrypted workspace.
-        had_setting = "known_hosts" in self.workspace.settings
-        previous = self.workspace.settings.get("known_hosts", "")
-        saved = False
-        activated = False
+        staged = TrustedKeys(self.known_hosts.read_text())
+        previous = self.workspace.settings.get("known_hosts")
         try:
-            with tempfile.TemporaryDirectory(dir=self.runtime_dir.name) as folder:
-                staged = Path(folder) / "known_hosts"
-                staged.write_bytes(self.known_hosts_path.read_bytes())
-                os.chmod(staged, 0o600)
-                update(staged)
-                self.workspace.settings["known_hosts"] = staged.read_text(encoding="utf-8")
-                self.save_workspace()
-                saved = True
-                os.replace(staged, self.known_hosts_path)
-                activated = True
-            return True
+            update(staged)
+            self.workspace.settings["known_hosts"] = staged.read_text()
+            self.save_workspace()
         except Exception as exc:
-            # Once both copies are committed, temporary-directory cleanup
-            # must not roll the vault back behind the live trust file.
-            if activated:
-                return True
-            if had_setting:
-                self.workspace.settings["known_hosts"] = previous
-            else:
+            if previous is None:
                 self.workspace.settings.pop("known_hosts", None)
-            if saved:
-                try:
-                    self.workspace.save()
-                except Exception as rollback_error:
-                    QMessageBox.warning(self, "Cannot restore saved host key",
-                        f"The new key was saved but could not be activated. The connection remains blocked.\n\n"
-                        f"Could not restore the previous saved key: {rollback_error}")
-                    return False
+            else:
+                self.workspace.settings["known_hosts"] = previous
             QMessageBox.warning(self, "Cannot save host key", str(exc))
             return False
+        self.known_hosts.write_bytes(staged.read_bytes())
+        return True
 
     def make_recordings_page(self):
         layout = self.page("Recordings")
@@ -1079,6 +1097,7 @@ class MainWindow(QMainWindow):
         self.archive_timer.timeout.connect(self.advance_archive_search)
         self.archive_task = None
         self.archive_sessions = []
+        self.archive_unreadable = 0
         self.archive_results = table(["DEVICE", "STARTED", "FIRST MATCH"])
         for column, width in enumerate([180, 200]):
             self.archive_results.horizontalHeader().setSectionResizeMode(column, QHeaderView.Interactive)
@@ -1180,6 +1199,7 @@ class MainWindow(QMainWindow):
         self.archive_sessions = [
             (self.records.item(row, 0).data(Qt.UserRole), self.records.item(row, 0).text(), self.records.item(row, 2).text())
             for row in range(self.records.rowCount())]
+        self.archive_unreadable = 0
         self.archive_task = RecordingView.search_archive(self.store, [item[0] for item in self.archive_sessions], query)
         self.archive_button.setText("Stop")
         self.archive_status.setText(f"Searching 0 of {len(self.archive_sessions)}")
@@ -1193,7 +1213,10 @@ class MainWindow(QMainWindow):
         except StopIteration:
             self.cancel_archive_search()
             count = self.archive_results.rowCount()
-            self.archive_status.setText(f"{count} matching recording{'s' if count != 1 else ''}" if count else "No matches")
+            text = f"{count} matching recording{'s' if count != 1 else ''}" if count else "No matches"
+            if self.archive_unreadable:
+                text += f" • {self.archive_unreadable} could not be read"
+            self.archive_status.setText(text)
             return
         except Exception as exc:
             self.cancel_archive_search()
@@ -1202,13 +1225,14 @@ class MainWindow(QMainWindow):
             return
         if result is None:
             return
-        index, snippet = result
+        index, snippet, damaged = result
+        self.archive_unreadable += damaged
         self.archive_status.setText(f"Searching {index + 1} of {len(self.archive_sessions)}")
         if snippet is not None:
             session_id, device, started = self.archive_sessions[index]
             put_row(self.archive_results, [device, started, snippet], session_id)
             self.archive_results.item(self.archive_results.rowCount() - 1, 2).setToolTip(
-                f"<qt>{escape(snippet)}</qt>")
+                literal(snippet))
 
     def open_archive_result(self):
         session_id = selected_data(self.archive_results)
@@ -1253,6 +1277,8 @@ class MainWindow(QMainWindow):
 
     def session_recorded(self, session_id):
         """Show a session that ended without disturbing any other reading or search."""
+        if self.pages.currentIndex() != 2:
+            return  # Opening the page reads the list and the selected recording again.
         self.update_record_rows()
         selected = selected_data(self.records)
         if selected is None and self.archive_results.isHidden() and self.records.rowCount():
@@ -1267,8 +1293,7 @@ class MainWindow(QMainWindow):
             with QSignalBlocker(self.records):
                 self.records.setRowCount(0)
                 for record in records:
-                    started = datetime.fromisoformat(record["started"]).astimezone().strftime("%d %b %Y  %H:%M:%S")
-                    put_row(self.records, [record["name"], record["protocol"].upper(), started, record["status"]], record["id"])
+                    put_row(self.records, [record["name"], record["protocol"].upper(), start_time(record), record["status"]], record["id"])
                 if selected is not None:
                     self.select_record(selected)
         except Exception as exc:
@@ -1305,11 +1330,12 @@ class MainWindow(QMainWindow):
             count = self.store.output_count(session_id)
             self.record_offset = max(0, min(max(0, ((count - 1) // 100) * 100), self.record_offset + direction * 100))
             self.record_view.set_record(self.store, session_id, self.record_offset, count)
-            self.record_view.setPlainText(self.record_view.render_page(self.record_offset))
             self.record_position.setText(f"{self.record_offset + 1 if count else 0}–{min(count, self.record_offset + 100)} / {count} chunks")
             self.record_prev.setEnabled(self.record_offset > 0)
             self.record_next.setEnabled(self.record_offset + 100 < count)
+            self.record_view.setPlainText(self.record_view.render_page(self.record_offset))
         except Exception as exc:
+            self.record_view.clear()
             QMessageBox.warning(self, "Recording", str(exc))
 
     def export_record(self):
@@ -1507,15 +1533,15 @@ class MainWindow(QMainWindow):
             data = entry.get("data", entry)
             name.setData(Qt.UserRole, data)
             name.setData(Qt.UserRole + 1, "up" if parent else "folder" if entry["is_dir"] else "file")
-            size = TransferFileItem("Folder" if entry["is_dir"] else format_size(entry.get("size", 0)),
-                                    entry.get("size", 0), parent=parent)
+            kind = "Folder" if entry["is_dir"] else "Link" if entry.get("is_link") else ""
+            size = TransferFileItem(kind or format_size(entry.get("size", 0)), entry.get("size", 0), parent=parent)
             stamp = "\n".join(formatted.rsplit(" ", 1))
             date = TransferFileItem(stamp, modified or 0, parent=parent, unknown=formatted == "Unknown")
             for column, item in enumerate((name, size, date)):
                 tooltip = formatted if item is date else item.text()
                 if item is size and not entry["is_dir"]:
-                    tooltip = f"{entry.get('size', 0):,} bytes"
-                item.setToolTip(f"<qt>{escape(tooltip)}</qt>")
+                    tooltip = "Double-click to open a linked folder." if kind else f"{entry.get('size', 0):,} bytes"
+                item.setToolTip(literal(tooltip))
                 widget.setItem(row, column, item)
             item_name = data.get("name") if isinstance(data, dict) else data
             if item_name == selected_name:
@@ -1584,7 +1610,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Cannot start file operation", str(exc))
             return
         def execute(progress):
-            client = TransferClient(host, self.known_hosts_path)
+            client = TransferClient(host, self.known_hosts)
             self.active_transfer_client = client
             if self.transfer_cancelled:
                 return None
@@ -1618,11 +1644,12 @@ class MainWindow(QMainWindow):
                     self.transfer_status.setText("File operation cancelled.")
             elif errors:
                 if self.file_queue.active:
-                    if isinstance(errors[0], (UnknownHostKey, ChangedHostKey)):
+                    # Every other file would need the same answer, or send the same wrong password.
+                    if isinstance(errors[0], (UnknownHostKey, ChangedHostKey, LoginRefused, PermissionDenied)):
                         self.file_queue.cancel_all()
                         self.transfer_cancelled = False
                         self.transfer_error(host, errors[0])
-                    self.file_queue.finish("Failed", str(errors[0]))
+                    self.file_queue.finish("Failed", readable(error_text(errors[0])))
                 else:
                     self.transfer_error(host, errors[0])
             elif result:
@@ -1652,7 +1679,7 @@ class MainWindow(QMainWindow):
         if self.transfer_cancelled:
             self.transfer_status.setText("File operation cancelled.")
             return
-        self.transfer_status.setText(str(exc))
+        self.transfer_status.setText(readable(error_text(exc)))
         if isinstance(exc, UnknownHostKey):
             if self.confirm_key(host, exc.fingerprint, exc.public_key):
                 self.transfer_status.setText("Host key saved. Connect again to continue.")
@@ -1660,7 +1687,7 @@ class MainWindow(QMainWindow):
             if self.confirm_changed_key(host, exc):
                 self.transfer_status.setText("Host key replaced. Connect again to continue.")
         else:
-            QMessageBox.warning(self, "File transfer", str(exc))
+            QMessageBox.warning(self, "File transfer", literal(readable(error_text(exc))))
 
     def list_remote(self):
         self.visit_remote(self.remote_location.text().strip() or ".")
@@ -1693,13 +1720,15 @@ class MainWindow(QMainWindow):
             self.remote_path, self.remote_host_id = path, host_id
             self.remote_location.setText(path)
             self.remote_back_button.setEnabled(bool(history))
-            self.populate_file_table(self.remote_files, entries)
-            self.transfer_status.setText(f"{len(entries)} items • {path}")
+            self.populate_file_table(self.remote_files, [{**entry, "name": readable(entry["name"]), "data": entry}
+                                                         for entry in entries])
+            self.transfer_status.setText(f"{len(entries)} items • {readable(path)}")
         self.run_transfer(lambda client, _: client.listdir(path), completed, "Reading remote folder…")
 
     def open_remote_folder(self, _):
         entry = selected_data(self.remote_files)
-        if entry and entry["is_dir"]:
+        # Opening a link may be the only way to learn where it leads.
+        if entry and (entry["is_dir"] or entry.get("is_link")):
             self.visit_remote(posixpath.join(self.remote_path, entry["name"]))
 
     def remote_parent(self):
@@ -1745,7 +1774,7 @@ class MainWindow(QMainWindow):
                 self.transfer_status.setText("Refresh this host before downloading.")
                 return
             folder = self.local_folder or Path.home()
-            names = [entry["name"] for entry in files]
+            names = [readable(entry["name"]) for entry in files]
             if any(not name or name in (".", "..") or "/" in name or "\\" in name or ":" in name
                    or chr(0) in name or (sys.platform == "win32" and
                        (Path(name).is_reserved() or name.endswith((" ", ".")))) for name in names):
@@ -1759,8 +1788,8 @@ class MainWindow(QMainWindow):
             if not path:
                 return
             items = [Transfer(host, destination, Path(path) if single else Path(path) / name,
-                              posixpath.join(destination, name), False, single and not self.file_queue.active)
-                     for name in names]
+                              posixpath.join(destination, entry["name"]), False, single and not self.file_queue.active)
+                     for entry, name in zip(files, names)]
         self.file_queue.add(items)
 
     def make_tftp_page(self):
@@ -1776,11 +1805,13 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout(root_row)
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.tftp_root)
-        row.addWidget(button("Browse", self.choose_tftp_root, glyph="folder"))
+        browse = button("Browse", self.choose_tftp_root, glyph="folder")
+        row.addWidget(browse)
         self.tftp_address = QLineEdit("127.0.0.1")
         self.tftp_port = QSpinBox()
         self.tftp_port.setRange(1, 65535)
         self.tftp_port.setValue(1069)
+        self.tftp_fields = [self.tftp_root, browse, self.tftp_address, self.tftp_port]
         form.addRow("Folder", root_row)
         form.addRow("Bind IPv4 address", self.tftp_address)
         form.addRow("UDP port", self.tftp_port)
@@ -1808,7 +1839,7 @@ class MainWindow(QMainWindow):
             self.tftp_server.stop()
             self.tftp_server = None
             self.tftp_toggle.setText("Start TFTP host")
-            for field in [self.tftp_root, self.tftp_address, self.tftp_port]:
+            for field in self.tftp_fields:
                 field.setEnabled(True)
             return
         try:
@@ -1818,7 +1849,7 @@ class MainWindow(QMainWindow):
                                            port=self.tftp_port.value(), on_event=self.tftp_event.emit)
             self.tftp_server.start()
             self.tftp_toggle.setText("Stop TFTP host")
-            for field in [self.tftp_root, self.tftp_address, self.tftp_port]:
+            for field in self.tftp_fields:
                 field.setEnabled(False)
         except Exception as exc:
             self.tftp_server = None
@@ -1828,41 +1859,92 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, "Export encrypted workspace and recordings", self.workspace.path.stem + ".pintbundle", "PiNT portable workspace (*.pintbundle)")
         if not path:
             return
+        # Every recording is checked, which can take several seconds.
+        self.statusBar().showMessage("Checking and exporting every recording…")
+        self.statusBar().repaint()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            self.save_workspace()
-            self.workspace.export_bundle(Path(path))
-            self.statusBar().showMessage("Portable workspace exported. Use the same passphrase to import it on another device.")
+            self.workspace.export_bundle(Path(path), self.store)
+            error = None
         except Exception as exc:
-            QMessageBox.warning(self, "Export failed", str(exc))
+            error = str(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if error:
+            self.statusBar().showMessage("Export failed.")
+            QMessageBox.warning(self, "Export failed", error)
+            return
+        self.statusBar().showMessage("Portable workspace exported. Use the same passphrase to import it on another device.")
+        if damaged := self.workspace.left_out_recordings:
+            names = [f"{record['name']}, started {start_time(record)}" for record in damaged[:10]]
+            if len(damaged) > 10:
+                names.append(f"and {len(damaged) - 10} more")
+            QMessageBox.warning(self, "Damaged recordings left out",
+                                "The workspace was exported without these recordings, because they are damaged:\n\n"
+                                + "\n".join(names) + "\n\nThey are still in this workspace.")
+
+    def close_unsaved(self, problem):
+        """Offer a way out when the workspace cannot be saved. Without one, only a force quit would close it."""
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle("Could not save the workspace")
+        prompt.setIcon(QMessageBox.Warning)
+        prompt.setTextFormat(Qt.PlainText)
+        prompt.setText(problem)
+        prompt.setInformativeText(
+            "Your devices and settings were saved each time you changed them, so closing now loses only the window size "
+            "and page. If you cannot get the original file back, save a copy of them first. The copy has no recordings.")
+        copy_button = prompt.addButton("Save a copy…", QMessageBox.AcceptRole)
+        close_button = prompt.addButton("Close anyway", QMessageBox.DestructiveRole)
+        cancel_button = prompt.addButton(QMessageBox.Cancel)
+        prompt.setDefaultButton(cancel_button)
+        prompt.setEscapeButton(cancel_button)
+        while True:
+            prompt.exec()
+            if prompt.clickedButton() is not copy_button:
+                return prompt.clickedButton() is close_button
+            path, _ = QFileDialog.getSaveFileName(self, "Save a copy of the workspace", str(Path.home() / self.workspace.path.name),
+                                                  "PiNT workspace (*.pint)")
+            if path:
+                try:
+                    self.workspace.save_copy(Path(path))
+                    return True
+                except Exception as exc:
+                    QMessageBox.warning(self, "Cannot save the copy", str(exc))
 
     def closeEvent(self, event: QCloseEvent):
+        event.ignore()
         if self.jobs or self.file_queue.active:
             QMessageBox.information(self, "Transfer in progress", "Wait for the current file operation to finish before closing the workspace.")
-            event.ignore()
             return
         active = [pane for pane in self.sessions if pane.worker and pane.worker.isRunning()]
         if active and QMessageBox.question(self, "Close workspace", f"Disconnect {len(active)} active session(s) and lock the workspace?") != QMessageBox.Yes:
-            event.ignore()
             return
+        self.workspace.settings["window_size"] = [self.width(), self.height()]
+        self.workspace.settings["last_page"] = self.pages.currentIndex()
+        close_anyway = False
+        # Save before disconnecting anything, so that Cancel leaves the sessions running.
         try:
-            for pane in self.sessions:
+            self.workspace.save()
+        except Exception as exc:
+            if not self.close_unsaved(str(exc)):
+                return
+            close_anyway = True
+        for pane in self.sessions:
+            try:
                 if not pane.stop_and_wait():
-                    event.ignore()
                     self.statusBar().showMessage("Connections are stopping. Close again in a moment.")
                     return
-            if self.tftp_server:
-                self.tftp_server.stop()
-            self.workspace.settings["window_size"] = [self.width(), self.height()]
-            self.workspace.settings["last_page"] = self.pages.currentIndex()
-            self.workspace.save()
-            self.record_view.cancel_operation()
-            self.cancel_archive_search()
+            except Exception as exc:
+                if not close_anyway and not self.close_unfinished(exc):
+                    return
+                close_anyway = True
+        if self.tftp_server:
+            self.tftp_server.stop()
+        self.record_view.cancel_operation()
+        self.cancel_archive_search()
+        # Output is saved as it arrives, so a failure here loses nothing.
+        with suppress(RecordingError):
             self.store.close()
-            self.runtime_dir.cleanup()
-        except Exception as exc:
-            QMessageBox.warning(self, "Could not close safely", str(exc))
-            event.ignore()
-            return
         event.accept()
 
 

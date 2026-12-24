@@ -100,3 +100,12 @@ def test_moving_device_to_another_group_masks_custom_password(qt_app):
     assert dialog.password.text() == "custom password"
     dialog.reject()
     dialog.deleteLater()
+
+
+def test_pasted_line_break_is_not_saved_in_a_password(password_dialog):
+    password_dialog.password.setText("")
+    password_dialog.password.insert(" pasted secret\n")
+    password_dialog.save()
+    assert password_dialog.result() == QDialog.Accepted
+    result = password_dialog.result_group if isinstance(password_dialog, GroupDialog) else password_dialog.result_host
+    assert result.password == " pasted secret"

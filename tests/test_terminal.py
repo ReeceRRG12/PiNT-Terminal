@@ -6,13 +6,14 @@ import random
 import sqlite3
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QKeyEvent, QWheelEvent
+from PySide6.QtGui import QInputMethodEvent, QKeyEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication
 
 from pint_terminal.terminal import DiskScreen, TerminalStream, TerminalWidget, key_sequence
@@ -28,6 +29,15 @@ class SQLiteRows:
 
     def append_line(self, session, cells):
         self.db.execute("INSERT INTO rows VALUES (?, ?, ?)", (session, self.line_count(session), json.dumps(cells)))
+
+    def append_lines(self, session, rows):
+        for cells, wrapped, continues in rows:
+            cells = [cell._asdict() for cell in cells]
+            if wrapped:
+                cells[-1]["wrap"] = True
+            if continues and cells:
+                cells[0]["cont"] = True
+            self.append_line(session, cells)
 
     def line_count(self, session):
         return self.db.execute("SELECT COUNT(*) FROM rows WHERE session = ?", (session,)).fetchone()[0]
@@ -368,6 +378,7 @@ class TerminalTests(unittest.TestCase):
         self.widget.feed("one\r\ntwo\r\n")
         self.assertEqual(len(errors), 1)
         self.assertIn("disk full", errors[0])
+        self.assertEqual(self.widget.history_count, 0)
 
     def test_resize_keeps_prompt_and_moves_cursor_with_scrolled_rows(self):
         self.widget.screen.resize(lines=5, columns=20)
@@ -376,7 +387,8 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual([r.rstrip() for r in self.widget.screen.display], ["one", "two", "three"])
         self.assertEqual(self.widget.screen.cursor.y, 2)
         self.assertEqual(self.widget.history_count, 0)
-        self.widget.screen.resize(lines=2)
+        with self.widget._changing_screen():
+            self.widget.screen.resize(lines=2)
         self.assertEqual([r.rstrip() for r in self.widget.screen.display], ["two", "three"])
         self.assertEqual(self.widget.screen.cursor.y, 1)
         self.assertEqual(line_text(self.store.read_lines("session", 0, 1)[0]), "one")
@@ -421,7 +433,9 @@ class TerminalTests(unittest.TestCase):
         # Includes the queries Vim 9.1 sends on opening and closing a file.
         for sequence in ("\x1b[?4m", "\x1b[>4;2m", "\x1b[>4;m", "\x1b[>c", "\x1b[=c", "\x1b[?6n", "\x1b[?1r",
                          "\x1b[1;1;1;1;1T", "\x1b[9K", "\x1b[9J", "\x1b[2 q", "\x1b[?2026$p",
-                         "\x1b[38:2::1:2:3m", "\x9b?4m"):
+                         "\x1b[38:2::1:2:3m", "\x9b?4m", "\x1b]\x07", "\x1b]10;?\x07",
+                         "\x1b]R\x1b[1;2;3X\x07", "\x9dP1234567\x1b[6n\x1b\\",
+                         "\x1b F", "\x1b*0\x1b+B", "\x1b(\x1b]0;a\x1b[?6Cb\x07", "\x1b\x1b[m"):
             with self.subTest(sequence=sequence):
                 self.widget.feed("\x1bcA" + sequence + "B")
                 self.assertEqual(errors, [])
@@ -457,6 +471,26 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(emitted[-1].count("\x1b"), 2)
         self.assertTrue(emitted[-1].startswith("\x1b[200~safe"))
         self.assertTrue(emitted[-1].endswith("reload\n\x1b[201~"))
+        # Ctrl+C would cancel the paste, so the shell would run what follows it.
+        self.app.clipboard().setText("echo hello\x03touch\tM2\x15\x7f\x9b\x00\nend")
+        self.widget.paste()
+        self.assertEqual(emitted[-1], "\x1b[200~echo hellotouch\tM2\nend\x1b[201~")
+
+    def test_all_kinds_of_typing_return_to_the_live_output(self):
+        emitted = []
+        self.widget.input_ready.connect(emitted.append)
+        self.widget.resize(500, 250)
+        self.widget.feed("row\r\n" * 400)
+        self.widget.set_connected(True)
+        self.app.clipboard().setText("paste")
+        key = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_K, Qt.KeyboardModifier.NoModifier, "k")
+        composed = QInputMethodEvent()
+        composed.setCommitString("é")
+        for enter in (lambda: self.widget.keyPressEvent(key), lambda: self.widget.inputMethodEvent(composed), self.widget.paste):
+            self.widget.scroll_to_line(10)
+            enter()
+            self.assertEqual(self.widget._top_line, self.widget._logical_maximum)
+        self.assertEqual(emitted, ["k", "é", "paste"])
 
     def test_small_wheel_steps_scroll_equally_in_both_directions(self):
         self.widget.resize(500, 250)
@@ -472,6 +506,301 @@ class TerminalTests(unittest.TestCase):
             with self.subTest(delta=delta):
                 self.assertEqual(scroll(delta, count), -rows)
                 self.assertEqual(scroll(-delta, count), rows)
+
+    def screen_text(self):
+        """Every line in scrollback and on screen, without trailing blanks."""
+        rows = self.widget._rows(0, self.widget._total_rows())
+        return "\n".join(line_text(row) for row in rows).rstrip()
+
+    def test_characters_without_width_do_not_hide_the_rest_of_a_line(self):
+        self.widget.screen.resize(lines=4, columns=60)
+        self.widget.feed("⚠️  WARNING: disk /dev/sda1 is 98% full\r\n")
+        self.widget.feed("one\x01 two\x7f three\u200b four\x84 five\r\n")
+        self.widget.feed("e\u0301te\u0301 界\u0301! " + "z" + "\u0301" * 200 + " end")
+        rows = [line_text(row) for row in self.widget._rows(0, 3)]
+        self.assertEqual(rows[0], "⚠️  WARNING: disk /dev/sda1 is 98% full")
+        self.assertEqual(rows[1], "one two three four five")
+        self.assertTrue(rows[2].startswith("été 界\u0301! ź") and rows[2].endswith(" end"))
+        self.assertLessEqual(max(len(cell["data"]) for cell in self.widget._rows(2, 1)[0]), 16)
+        # macOS sends Korean file names one part of a syllable at a time.
+        self.widget.feed("\r\n" + unicodedata.normalize("NFD", "한글.txt"))
+        self.assertEqual(line_text(self.widget._rows(3, 1)[0]), "한글.txt")
+        self.widget.find_text("disk")
+        self.finish_find()
+        self.assertEqual(self.widget.selected_text(), "disk")
+
+    def test_text_pushed_off_the_end_of_a_row_is_not_kept(self):
+        self.widget.screen.resize(lines=2, columns=10)
+        self.widget.feed("0123456789\x1b[1;1H\x1b[@A\x1b[2;1H\r\n\r\n")
+        self.assertEqual(line_text(self.widget._rows(0, 1)[0]), "A012345678")
+        self.widget.feed("0123456789\r\x1b[@A\x1b[P")
+        self.assertEqual(line_text(self.widget.screen.cells(self.widget.screen.cursor.y)), "A12345678")
+
+    def test_wide_character_that_does_not_fit_moves_to_the_next_row(self):
+        self.widget.screen.resize(lines=3, columns=5)
+        self.widget.feed("abcd界e")
+        self.assertEqual([line_text(row) for row in self.widget._rows(0, 2)], ["abcd", "界e"])
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), "abcd界e")
+        self.widget.feed("\x1b[?7l\x1b[3;1Habcdefgh")
+        self.assertEqual(line_text(self.widget._rows(2, 1)[0]), "abcdh")
+
+    def test_repeat_character(self):
+        self.widget.screen.resize(lines=4, columns=30)
+        self.widget.feed("Name-\x1b[19bStatus\r\n界\x1b[2b\x1b[bend\r\n")
+        self.assertEqual(self.screen_text(), "Name" + "-" * 20 + "Status\n界界界界end")
+        # No more than a row at a time, or a few bytes could keep the window busy for a long time.
+        self.widget.feed("\x1b[2J\x1b[Hx\x1b[9999999999b")
+        self.assertEqual(self.widget.screen.display[:2], ["x" * 30, "x" + " " * 29])
+
+    def test_tab_stops_follow_the_window_width(self):
+        def tabbed(columns):
+            self.widget.feed("\r\n" + "".join(f"\t{number}" for number in range(1, columns // 8)))
+            return line_text(self.widget.screen.cells(self.widget.screen.cursor.y))
+        expected = "".join(f"\t{number}" for number in range(1, 15)).expandtabs(8)
+        self.widget.screen.resize(columns=120)
+        self.assertEqual(tabbed(120), expected)
+        self.widget.screen.resize(columns=60)
+        self.widget.screen.resize(columns=120)
+        self.assertEqual(tabbed(120), expected)
+        # The window can also change while a full-screen program is open.
+        self.widget.screen.resize(columns=80)
+        self.widget.feed("\x1b[?1049h")
+        self.widget.screen.resize(columns=120)
+        self.widget.feed("\x1b[?1049l")
+        self.assertEqual(tabbed(120), expected)
+        self.widget.feed("\x1b[3g\x1b[1;5H\x1bH\r\tX")
+        self.assertEqual(self.widget.screen.cursor.x, 5)
+        self.widget.feed("\x1b[2J\x1b[H" + "x" * 120 + "\tnext")
+        self.assertEqual(self.widget.screen.display[:2], ["x" * 120, "next".ljust(120)])
+
+    def test_rows_above_a_reserved_bottom_line_reach_history(self):
+        self.widget.screen.resize(lines=6, columns=30)
+        # apt keeps its progress bar on the last row like this.
+        self.widget.feed("\n\x1b7\x1b[0;5r\x1b8\x1b[1A")
+        for number in range(100):
+            self.widget.feed(f"Unpacking package {number}\r\n\x1b7\x1b[6;0fProgress: {number}%\x1b[K\x1b8")
+        text = self.screen_text()
+        for number in range(100):
+            self.assertIn(f"Unpacking package {number}\n", text)
+        self.assertEqual(text.count("Progress"), 1)
+
+    def test_copying_a_wrapped_line_keeps_it_in_one_piece(self):
+        self.widget.screen.resize(lines=4, columns=20)
+        command = "rsync -av --delete   /srv/data/ backup:/srv/data/ --exclude '*.tmp'"
+        self.widget.feed("$ " + command + "\r\nfull width line 20ch\r\nends with one space  next\r\n")
+        expected = "$ " + command + "\nfull width line 20ch\nends with one space  next"
+        self.assertGreater(self.widget.history_count, 1)  # Part of the command is in scrollback.
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), expected)
+        # A selection that stops inside the wrapped line is unaffected.
+        self.widget._selection_start, self.widget._selection_end = (0, 2), (1, 4)
+        self.assertEqual(self.widget.selected_text(), command[:22].rstrip())
+
+    def test_row_is_no_longer_wrapped_once_its_end_changes(self):
+        cases = {
+            "\x1b[1;5H\x1b[K": "abcd\nefgh",
+            "\x1b[1;1H\x1b[2K": "\nefgh",
+            "\x1b[1;8HX\x1b[4;1H": "abcdefgX\nefgh",
+            "\x1b[1;1H\x1b[J": "",
+            "\x1b[1;2H\x1b[2P": "adefgh\nefgh",
+            "\x1b[1;7H\x1b[2X": "abcdef\nefgh",
+            "\x1b[2;1H\x1b[JX": "abcdefgh\nX",
+            "\x1b[2;3H\x1b[2KX": "abcdefgh\n  X",
+            "\x1b[2;2H\x1b[1J\x1b[1;1HX": "X\n  gh",
+            # These leave the end of the first row in place.
+            "\x1b[2;1H\x1b[KX": "abcdefghX",
+            "\x1b[1;2H\x1b[2X": "a  defghefgh",
+            "\x1b[1;2H\x1b[1K": "  cdefghefgh",
+            "\x1b[1;1H\x1b[@Z": "Zabcdefgefgh",
+            "\x1b[2;1H\x1b[P": "abcdefghfgh",
+        }
+        for sequence, expected in cases.items():
+            with self.subTest(sequence=sequence):
+                self.widget.screen.reset()
+                self.widget._history_count = 0
+                self.widget._new_rows = []
+                self.widget.screen.resize(lines=4, columns=8)
+                self.widget.feed("abcdefghefgh" + sequence)
+                self.widget.select_all()
+                self.assertEqual(self.widget.selected_text(), expected)
+
+    def test_line_in_scrollback_is_not_joined_to_a_row_that_replaced_its_end(self):
+        start, end = "A" * 20, "B" * 5
+        for number, (sequence, expected) in enumerate({
+            "": [start + end, "1", "2", "3"],
+            "\x1b[H\x1bMother": [start, "other", end, "1", "2"],
+            "\x1b[H\x1b[Lother": [start, "other", end, "1", "2"],
+            "\x1b[H\x1b[Mother": [start, "other", "2", "3"],
+            "\x1b[H\x1b[2Kother": [start, "other", "1", "2", "3"],
+            "\x1b[H\x1b[Jother": [start, "other"],
+            "\x1b[H\x1b[2Jother": [start + end, "1", "2", "3", "other"],
+            # A shell had just moved to a new row, for a command that filled the one above.
+            "\x1b[3;1H" + "C" * 20 + " \r\x1b[K\x1b[H\x1b[2Jother": [start + end, "1", "C" * 20, "other"],
+        }.items()):
+            with self.subTest(sequence=sequence):
+                self.widget = TerminalWidget(self.store, str(number))
+                self.widget.screen.resize(lines=4, columns=20)
+                self.widget.feed(start + end + "\r\n1\r\n2\r\n3" + sequence)
+                self.assertGreater(self.widget.history_count, 0)
+                self.widget.select_all()
+                self.assertEqual(self.widget.selected_text().splitlines(), expected)
+
+    def test_output_without_a_final_newline_is_not_joined_to_the_zsh_prompt(self):
+        self.widget.screen.resize(lines=4, columns=20)
+        marker = "\x1b[7m%\x1b[27m" + " " * 19 + "\r \r"
+        for _ in range(4):  # Also once the screen has started to scroll.
+            self.widget.feed(marker + "\r\x1b[0m\x1b[J$ printf foo\r\nfoo")
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), "$ printf foo\nfoo%\n" * 3 + "$ printf foo\nfoo")
+
+    def test_command_typed_past_the_window_edge_is_copied_in_one_piece(self):
+        # Recorded one key at a time at 20 columns: fill the row, go one past it,
+        # delete back over the edge, then carry on typing.
+        typed = {
+            "zsh": ("$ e\x08echo abcdefghijklm \r\x1b[K", "n", "\r\x1b[K",
+                    "\x1b[A\x1b[19C\x1b[K\x1b[1B\r\x1b[K\x1b[A\x1b[19C", "y \r\x1b[Kz", "\rz0123456789",
+                    "\x1b[A\x1b[9D", "\x1b[1B\x1b[9C"),  # To the start with Ctrl+A, and back.
+            "bash": ("$ echo abcdefghijklm \r", "n", "\r\x1b[K",
+                     "\x1b[A" + "\x1b[C" * 19 + "\x1b[K\r\n\r\x1b[K\x1b[A" + "\x1b[C" * 19, "y \rz", "0123456789"),
+        }
+        for shell, output in typed.items():
+            with self.subTest(shell=shell):
+                self.widget.feed("\x1bc")
+                self.widget.screen.resize(lines=6, columns=20)
+                self.widget.feed("".join(output))
+                self.widget.select_all()
+                self.assertEqual(self.widget.selected_text().splitlines()[-1], "$ echo abcdefghijklyz0123456789")
+
+    def test_output_after_a_shortened_command_is_a_new_line(self):
+        # As sent at 27 columns by ksh, which clears the rest of the command with spaces, and tcsh.
+        for shell, edited in {
+            "ksh": "$ echo one two three four five six seven eight nine ten eleven twelve"
+                   "\x1b[A\x1b[A\r$ echo one two three four \r\n\r" + " " * 42 + "\x1b[A" + "\x08" * 15 + "new end\r\n",
+            "tcsh": "$ echo one two three four f \x08ive six seven eight nine te \x08n eleven twelve"
+                    "\x1b[2A\x1b[3Gecho one two three four fi\r\x1b[K\x1b[27G n\r\x1b[K\x1b[Anew end\r\r\n",
+        }.items():
+            with self.subTest(shell=shell):
+                self.widget.feed("\x1bc")
+                self.widget._history_count = 0
+                self.widget._new_rows = []
+                self.widget.screen.resize(lines=6, columns=27)
+                self.widget.feed(edited + "one two three four fnew end\r\n$ ")
+                self.widget.select_all()
+                self.assertEqual(self.widget.selected_text(),
+                                 "$ echo one two three four fnew end\none two three four fnew end\n$")
+
+    def test_empty_row_below_a_zsh_command_is_not_part_of_it(self):
+        # As sent at 27 columns. A space filled the first row, was deleted, and the command was run.
+        self.widget.screen.resize(lines=6, columns=27)
+        prompt = "$ \x1b[K\x1b[?2004h"
+        self.widget.feed(prompt + "e\x08echo one two three fours  \r\x1b[K\x1b[K\x1b[A\x1b[26C\x1b[?2004l\x1b[1B\r"
+                         "one two three fours\r\n")
+        # Ctrl+E moved to the empty row in the same way, but the command went on there.
+        self.widget.feed(prompt + "e\x08echo one two three four f \r\x1b[K\x1b[K\x1b[A\x1b[2C\x1b[1B\rn\rnew end"
+                         "\x1b[?2004l\r\r\none two three four fnew end\r\n")
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), "$ echo one two three fours\none two three fours\n"
+                         "$ echo one two three four fnew end\none two three four fnew end")
+
+    def test_wrapped_line_survives_a_wider_window_and_a_full_screen_program(self):
+        self.widget.screen.resize(lines=4, columns=10)
+        self.widget.feed("0123456789abc\x1b[?1049hvim\x1b[?1049l")
+        self.widget.screen.resize(columns=30)
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), "0123456789abc")
+        self.widget.feed("\x1b[1;5H\x1b[2@")
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), "0123  456789\nabc")
+        self.widget.feed("\x1b[1;15Hlater")
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), "0123  456789  later\nabc")
+
+    def test_narrower_window_does_not_join_what_is_left_of_a_wrapped_line(self):
+        self.widget.screen.resize(lines=4, columns=10)
+        self.widget.feed("0123456789abc")
+        self.widget.screen.resize(columns=6)
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), "012345\nabc")
+
+    def test_new_connection_starts_on_a_normal_screen_and_keeps_scrollback(self):
+        self.widget.screen.resize(lines=5, columns=30)
+        self.widget.feed("first\x1b7\r\nswitch# vim notes")
+        # vim, then a link that drops part way through a control sequence.
+        self.widget.feed("\x1b[?1049h\x1b[?1h\x1b[?25l\x1b[?2004h\x1b[?6h\x1b[2;4r\x1b[4h\x1b[?7l\x1b[31;7m~\x1b[38;5;")
+        self.widget.start_session()
+        self.widget.feed("login: ")
+        self.assertEqual(self.screen_text(), "first\nswitch# vim notes\nlogin:")
+        screen = self.widget.screen
+        self.assertFalse(screen.alternate or screen.cursor.hidden or screen.application_cursor or screen.bracketed_paste)
+        self.assertIsNone(screen.margins)
+        self.assertEqual(screen.savepoints, [])
+        self.assertEqual(screen.buffer[2][0].fg, "default")
+        self.widget.feed("".join(f"\r\nline {number}" for number in range(200)))
+        self.assertIn("line 0\nline 1\n", self.screen_text())
+        self.assertEqual(self.widget.history_count, 198)
+
+    def test_new_connection_scrolls_a_full_screen_up_one_line(self):
+        self.widget.screen.resize(lines=3, columns=20)
+        self.widget.start_session()
+        self.assertEqual((self.widget.history_count, self.widget.screen.cursor.y), (0, 0))
+        self.widget.feed("one\r\ntwo\r\n\x1b[?5hthree")
+        self.widget.start_session()
+        self.widget.feed("four")
+        self.assertEqual(self.screen_text(), "one\ntwo\nthree\nfour")
+        self.assertFalse(any(cell["reverse"] for row in self.widget._rows(1, 3) for cell in row))
+        # The shell had just moved to a new row for a command that fills this one.
+        self.widget.feed("\r" + "x" * 20 + " \r\x1b[K")
+        self.widget.start_session()
+        self.widget.feed("five")
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text().splitlines()[-2:], ["x" * 20, "five"])
+
+    def test_same_failure_is_reported_again_for_a_later_connection(self):
+        errors = []
+        self.widget.failed.connect(errors.append)
+        self.store.append_line = lambda *_: (_ for _ in ()).throw(OSError("disk full"))
+        self.widget.screen.resize(lines=2, columns=20)
+        for expected in (1, 1, 2):
+            if expected == 2:
+                self.widget.set_connected(True)
+            self.widget.feed("one\r\ntwo\r\nthree\r\n")
+            self.assertEqual(len(errors), expected)
+
+    def test_full_reset_and_scrollback_clear_keep_the_session_text(self):
+        self.widget.screen.resize(lines=3, columns=20)
+        self.widget.feed("one\r\ntwo\x1b[3J\x1b[H\x1b[2J")  # What clear sends on macOS.
+        self.assertEqual(self.screen_text(), "one\ntwo")
+        self.widget.feed("three\x1b[?1049hfull screen\x1bcfour")
+        self.assertFalse(self.widget.screen.alternate)
+        self.assertEqual(self.screen_text(), "one\ntwo\nthree\nfour")
+
+    def test_origin_mode_without_a_scrolling_region(self):
+        errors, replies = [], []
+        self.widget.failed.connect(errors.append)
+        self.widget.input_ready.connect(replies.append)
+        self.widget.screen.resize(lines=5, columns=20)
+        self.widget.feed("\x1b[?6h\x1b[4dfour\x1b[6n\x1b[2;4r\x1b[2dthree\x1b[6n\x1b[5n\x1b[99dlimit")
+        self.assertEqual([line_text(row) for row in self.widget._rows(0, 5)], ["", "", "three", "four limit", ""])
+        self.assertEqual((replies, errors), (["\x1b[4;5R", "\x1b[2;6R", "\x1b[0n"], []))
+
+    def test_drawing_stops_at_its_time_limit_and_returns_the_rest(self):
+        lines = "".join(f"line {number}\r\n" for number in range(5000))
+        rest, passes = lines, 0
+        while rest:
+            shorter = self.widget.feed(rest, 0)
+            self.assertTrue(rest.endswith(shorter) and 0 < len(rest) - len(shorter) <= 1024)
+            rest, passes = shorter, passes + 1
+        self.assertGreater(passes, 40)
+        self.assertEqual(self.screen_text() + "\r\n", lines.replace("\r\n", "\n")[:-1] + "\r\n")
+        self.assertEqual(self.widget.feed("no limit" * 1000), "")
+
+    def test_double_click_selects_a_word_after_a_wide_character(self):
+        self.widget.feed("界界 switch-01 up")
+        self.widget.scroll_to_line(0)
+        event = type("Event", (), {"position": lambda _self: QPointF(8 + 7.5 * self.widget._cell_width, 12)})()
+        self.widget.mouseDoubleClickEvent(event)
+        self.assertEqual(self.widget.selected_text(), "switch-01")
 
     def test_cursor_save_is_single_slot_and_can_be_restored_repeatedly(self):
         self.widget.feed("abc" + "\x1b7" * 5000)

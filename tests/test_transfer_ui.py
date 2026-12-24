@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import asyncssh
 import pytest
 from PySide6.QtCore import Qt, QItemSelectionModel
 from PySide6.QtGui import QCloseEvent, QDesktopServices
@@ -16,6 +17,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from pint_terminal import transfer_ui
 from pint_terminal.app import MainWindow, selected_data
 from pint_terminal.models import Host
+from pint_terminal.shell import literal
+from pint_terminal.transport import LoginRefused
 from pint_terminal.vault import Workspace
 
 
@@ -108,6 +111,43 @@ def test_remote_back_is_distinct_from_up_and_only_commits_on_success(transfer_wi
     assert requests[-1][0] == "/config"
     requests[-1][1]([])
     assert not window.remote_back_button.isEnabled()
+
+
+def test_odd_remote_names_are_shown_readably_and_sent_back_unchanged(transfer_window, monkeypatch):
+    window, _app, local, _warnings = transfer_window
+    requests = []
+    client = SimpleNamespace(listdir=lambda path: path, download=lambda remote, target, _progress: (remote, target))
+    monkeypatch.setattr(window, "run_transfer",
+                        lambda operation, done, _text: requests.append((operation(client, None), done)))
+    window.list_remote()
+    odd = b"R\xe9seau".decode("pint_names")
+    requests[-1][1]([dict(name=odd, is_dir=True), dict(name=odd + ".cfg", is_dir=False),
+                     dict(name="logs", is_dir=False, is_link=True)])
+    rows = {window.remote_files.item(row, 0).text(): window.remote_files.item(row, 0)
+            for row in range(window.remote_files.rowCount())}
+    assert set(rows) == {"Réseau", "Réseau.cfg", "logs"}
+    # A link is listed without checking where it leads, so opening it must be possible.
+    for shown, path in (("logs", "./logs"), ("Réseau", f"./{odd}")):
+        window.remote_files.setCurrentItem(rows[shown])
+        window.remote_files.itemDoubleClicked.emit(rows[shown])
+        assert requests[-1][0] == path
+    offered = []
+    def save_as(_parent, _title, suggested):
+        offered.append(suggested)
+        return suggested, ""
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", save_as)
+    # Without this flag, a Ctrl key that an earlier test pressed would add to the selection.
+    window.remote_files.setCurrentItem(rows["Réseau.cfg"], QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+    window.download_file()
+    target = str(local.with_name("Réseau.cfg"))
+    assert offered == [target] and requests[-1][0] == (f"./{odd}.cfg", target)
+    assert "Réseau.cfg" in window.file_queue.table.item(0, 1).toolTip().split("\n")[1]
+    requests[-1][1](None)
+    # The address field must hand back the same bytes when the folder is refreshed.
+    window.visit_remote(f"./{odd}")
+    requests[-1][1]([])
+    window.list_remote()
+    assert requests[-1][0] == f"./{odd}" and "Réseau" in window.transfer_status.text()
 
 
 def test_late_listing_cannot_restore_previous_host_or_replace_typed_location(transfer_window, monkeypatch):
@@ -246,6 +286,7 @@ def test_upload_checks_current_destination_before_replacement(
     def question(*args):
         questions.append(args)
         assert args[-1] == QMessageBox.No
+        assert args[2] == literal("A file already exists at ./upload.bin. Replace it with upload.bin?")
         return answer
     monkeypatch.setattr(QMessageBox, "question", question)
     window.upload_file()
@@ -410,6 +451,27 @@ def test_batch_upload_progress_failure_retry_and_cancel_waiting(transfer_window,
     assert queue.entries[0].state == "Complete"
     queue.clear.click()
     assert not queue.entries and not warnings
+
+
+@pytest.mark.parametrize("error", [LoginRefused("530 Login incorrect."), asyncssh.PermissionDenied("Permission denied")])
+def test_refused_login_is_not_repeated_for_every_queued_file(transfer_window, monkeypatch, error):
+    window, app, local, warnings = transfer_window
+    (local.parent / "a.cfg").write_bytes(b"demo")
+    window.list_local()
+    select_files(window.local_files, "a.cfg", local.name)
+    logins = []
+    class Client:
+        def __init__(self, *_): pass
+        def __enter__(self):
+            logins.append(1)
+            raise error
+        def __exit__(self, *_): pass
+    monkeypatch.setattr("pint_terminal.app.TransferClient", Client)
+    window.upload_file()
+    wait_for(app, lambda: not window.jobs)
+    assert len(logins) == 1
+    assert [item.state for item in window.file_queue.entries] == ["Failed", "Cancelled"]
+    assert warnings == [("File transfer", literal(str(error)))]
 
 
 @pytest.mark.parametrize("protocol", ["ftp", "sftp"])

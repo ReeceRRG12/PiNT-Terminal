@@ -4,6 +4,18 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+The source after 0.7.1 fixes 32 bugs from a second full code review. They cover connections, the terminal, recordings, exports, file transfers and closing when the workspace cannot be saved. These fixes are not released yet. Before a release, run the suite and the standalone checks on Windows. Test an export from a network share, serial flow control and Telnet accents there too, and start the Mac app on macOS 15.4.
+
+Smaller faults from the same review are still open:
+
+- **Connections** · A device that offers two kinds of password login but accepts only the plain one refuses a saved password. If a Telnet device closes just as you type, its last output can be lost and PiNT reconnects. An SSH agent that never answers stops logins that use agent or default keys and, on Windows, a chosen key too.
+- **Transfers** · FTP servers without MLSD that answer 550 or 450 for an empty folder, which then cannot be opened or uploaded to. **Save As** asks about replacement again if the queue was busy. Approving a host key from the queue marks that file as failed. Downloads are saved with private permissions, so a replaced script is no longer executable.
+- **Navigation** · Local **Back** stays on a folder that has been deleted. A mouse wheel over a form can change its values. An `&` is missing from tab names.
+- **Device form** · Switching between SSH and SFTP resets a custom port.
+- **Terminal** · Line-drawing characters, and device control strings shown as text. The cursor controls `CSI s`, `CSI u` and `ESC E`, so some scripts repeat a progress line instead of updating it. **Find** and double-click do not follow a line that wrapped.
+- **Recordings** · A session interrupted by a crash keeps its last status, such as "Connected". The viewer cannot show the rest of a recording after a damaged part. If the file's index is damaged, the viewer can miss the end of a recording without saying so, although an export includes it. A window title that is cut short by a lost connection, or cancelled part-way, can hide the output that follows it in the readable view. A progress line wider than the window appears there once for each time it was redrawn, as on screen. A long command typed in ksh can be split, because ksh sends an ordinary line break at some window edges.
+- **Windows package** · Check the second OpenSSL library that Qt brings, extend the native library check beyond its four files, and add the missing notices.
+
 Version 0.7.1 fixes the bugs found in a full code review, covering terminal control sequences, SFTP timeouts, macOS Option characters, recording size, recording navigation, the TFTP listener, linked folders and pasted text. Platform results are in `PLATFORM_ACCEPTANCE.md` and the release notes.
 
 Recordings made before 0.7.1 keep their original size. Compacting them needs a backup step and a tested migration.
@@ -39,7 +51,8 @@ Version 0.2.0 includes the group/device vault, shared group credentials and devi
 - Saved tab arrangements, split panes and snippets.
 - Recursive transfers, queue persistence and resume, remote rename/delete and FTPS.
 - TFTP uploads, opt-in overwrite policy and negotiated options if needed by target devices.
-- Optional vault idle lock, passphrase changes and safe concurrent workspace editing.
+- Optional vault idle lock, passphrase changes and safe concurrent workspace editing. A second copy on the same computer is refused in the current source.
+- A per-device option for older SSH algorithms, now that `~/.ssh/config` is not read.
 - Publisher-signed macOS and Windows packages, supported OS/CPU matrix and versioned migrations. The current source checks for stable updates and verifies downloads. Keep installation manual pending secure publisher signing. Align CI packaging runtimes with the bundled dependency notices before distributing CI-built binaries.
 
 ## Deliberately outside this first build

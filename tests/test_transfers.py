@@ -1,6 +1,9 @@
 import asyncio
+import contextlib
 import ftplib
 import os
+import posixpath
+import socket
 import stat
 import sys
 import tempfile
@@ -15,8 +18,8 @@ from pyftpdlib.handlers import FTPHandler, ThrottledDTPHandler
 from pyftpdlib.servers import FTPServer
 
 from pint_terminal.models import Host
-from pint_terminal.transport import UnknownHostKey, trust_host_key
-from pint_terminal.transfers import TransferClient, TransferCancelled
+from pint_terminal.transport import LoginRefused, UnknownHostKey, trust_host_key
+from pint_terminal.transfers import TransferClient, TransferCancelled, readable
 
 
 def start_ftp_server(server):
@@ -30,6 +33,24 @@ def start_ftp_server(server):
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     return stop, thread
+
+
+@contextlib.asynccontextmanager
+async def sftp_server(tmp_path, kind=asyncssh.SFTPServer):
+    """Serve tmp_path/server, giving a saved device that already trusts its key."""
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    class Server(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            return False
+    server = await asyncssh.create_server(Server, "127.0.0.1", 0, server_host_keys=[key],
+                     sftp_factory=lambda channel: kind(channel, chroot=str(tmp_path / "server")))
+    host = Host(name="SFTP", address="127.0.0.1", protocol="sftp", port=server.get_port())
+    trust_host_key(host, tmp_path / "known_hosts", key.export_public_key().decode())
+    try:
+        yield host, tmp_path / "known_hosts"
+    finally:
+        server.close()
+        await server.wait_closed()
 
 
 def exercise_transfer(host, known, tmp_path):
@@ -114,8 +135,8 @@ def test_download_staging_keeps_the_destination_name_and_private_file(tmp_path, 
         assert stat.S_IMODE(target.stat().st_mode) & 0o077 == 0
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_ftp_round_trip(tmp_path, legacy):
+@pytest.mark.parametrize("server_type", ["modern", "older", "replies 450"])
+def test_ftp_round_trip(tmp_path, server_type):
     root = tmp_path / "ftp"
     root.mkdir()
     authoriser = DummyAuthorizer()
@@ -123,10 +144,18 @@ def test_ftp_round_trip(tmp_path, legacy):
     class Handler(FTPHandler):
         authorizer = authoriser
         def ftp_MLSD(self, path):
-            if legacy:
+            if server_type == "older":
                 self.respond("502 MLSD unavailable")
             else:
                 super().ftp_MLSD(path)
+        def ftp_SIZE(self, path):
+            if server_type == "replies 450":
+                self.respond("450 No size")
+            else:
+                super().ftp_SIZE(path)
+        def respond(self, reply, **options):
+            # Some servers use this code for a missing file, not only for a busy one.
+            super().respond(reply.replace("550 ", "450 ", 1) if server_type == "replies 450" else reply, **options)
     server = FTPServer(("127.0.0.1", 0), Handler)
     stop, thread = start_ftp_server(server)
     host = Host(name="FTP", address="127.0.0.1", protocol="ftp", port=server.socket.getsockname()[1], username="tester", password="password")
@@ -160,6 +189,46 @@ async def test_sftp_round_trip_and_unknown_key(tmp_path):
     finally:
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.parametrize("answer, reason", [
+    (b"530 Login incorrect.\r\n", "530 Login incorrect"), (b"", "The connection was closed")])
+def test_refused_ftp_login_is_reported_as_one(tmp_path, answer, reason):
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def device():
+            connection, _address = listener.accept()
+            with connection, connection.makefile("rb") as commands:
+                for reply in (b"220 Ready\r\n", b"331 Password required\r\n", answer):
+                    connection.sendall(reply)
+                    if reply != answer:
+                        commands.readline()
+        thread = threading.Thread(target=device, daemon=True)
+        thread.start()
+        host = Host(name="FTP", address="127.0.0.1", protocol="ftp", port=listener.getsockname()[1],
+                    username="tester", password="wrong")
+        with pytest.raises(LoginRefused, match=reason):
+            with TransferClient(host, tmp_path / "known"):
+                pass
+        thread.join(2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["upload", "download"])
+async def test_cancel_between_sftp_operations_stops_the_next_one(tmp_path, direction):
+    (tmp_path / "server").mkdir()
+    (tmp_path / "server" / "remote.bin").write_bytes(b"remote")
+    (tmp_path / "local.bin").write_bytes(b"local")
+    async with sftp_server(tmp_path) as (host, known):
+        def work():
+            with TransferClient(host, known) as client:
+                client.cancel()
+                if direction == "upload":
+                    client.upload(tmp_path / "local.bin", "new.bin")
+                else:
+                    client.download("remote.bin", tmp_path / "new.bin")
+        with pytest.raises(TransferCancelled):
+            await asyncio.to_thread(work)
+    assert not (tmp_path / "new.bin").exists() and not (tmp_path / "server" / "new.bin").exists()
 
 
 def test_destination_permission_errors_are_not_treated_as_missing(tmp_path):
@@ -376,21 +445,148 @@ async def test_sftp_linked_folders_can_be_opened(tmp_path):
     assert [entry["name"] for entry in inside] == ["inside.cfg"]
 
 
-def test_ftp_linked_folders_can_be_opened(tmp_path):
-    visited = []
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stuck", [False, True])
+async def test_sftp_listing_waits_only_while_links_are_answered(tmp_path, stuck):
+    root = tmp_path / "server"
+    (root / "folder").mkdir(parents=True)
+    links = [f"link-{number}" for number in range(40)]
+    try:
+        for name in links:
+            (root / name).symlink_to("folder")
+    except OSError:
+        pytest.skip("Symlinks unavailable on this platform")
+    class Slow(asyncssh.SFTPServer):
+        # Requests are answered in turn, so a stuck link also holds up the rest.
+        async def stat(self, path):
+            if stuck and path.endswith(b"link-20"):
+                await asyncio.Event().wait()
+            await asyncio.sleep(0.05)
+            return super().stat(path)
+    def browse():
+        with TransferClient(host, known) as client:
+            client.timeout, client.link_timeout = 1.5, 1
+            return client.listdir(".")
+    async with sftp_server(tmp_path, Slow) as (host, known):
+        entries = {entry["name"]: entry for entry in await asyncio.wait_for(asyncio.to_thread(browse), 15)}
+    assert set(entries) == {"folder", *links}
+    if stuck:
+        assert entries["link-20"]["is_link"] and not entries["link-20"]["is_dir"]
+    else:
+        assert all(entry["is_dir"] and not entry["is_link"] for entry in entries.values())
+
+
+def test_ftp_links_are_listed_without_being_opened(tmp_path):
     class FTP:
         def mlsd(self, _path):
-            return [(name, {"type": "OS.unix=slink:/target"}) for name in ("folder", "file")]
+            return [("busy", {"type": "OS.unix=slink:/target"}), ("logs", {"type": "Dir"}), ("a.cfg", {"type": "file"})]
         def pwd(self):
-            return "/start"
-        def cwd(self, path):
-            visited.append(path)
-            if path == "/data/file":
-                raise ftplib.error_perm("550 Not a directory")
+            return "/"
+        def cwd(self, _path):
+            raise ftplib.error_temp("450 Device busy")
     client = TransferClient(Host(name="FTP", address="127.0.0.1", protocol="ftp"), tmp_path / "known")
     client._ftp = FTP()
-    assert {entry["name"]: entry["is_dir"] for entry in client.listdir("/data")} == {"folder": True, "file": False}
-    assert visited == ["/data/folder", "/start", "/data/file"]
+    assert [(entry["name"], entry["is_dir"], entry["is_link"]) for entry in client.listdir("/data")] == [
+        ("logs", True, False), ("a.cfg", False, False), ("busy", False, True)]
+
+
+def test_older_ftp_listing_survives_an_entry_the_server_cannot_check(tmp_path):
+    class FTP:
+        def mlsd(self, _path):
+            raise ftplib.error_perm("502 Not supported")
+        def nlst(self):
+            return ["busy", "logs"]
+        def pwd(self):
+            return "/data"
+        def cwd(self, path):
+            if path == "busy":
+                raise ftplib.error_temp("450 Device busy")
+        def voidcmd(self, _command):
+            pass
+        size = sendcmd = lambda self, _path: self.cwd("busy")
+    client = TransferClient(Host(name="FTP", address="127.0.0.1", protocol="ftp"), tmp_path / "known")
+    client._ftp = FTP()
+    assert [(entry["name"], entry["is_dir"]) for entry in client.listdir("/data")] == [("logs", True), ("busy", False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["grows", "has no size", "becomes shorter"])
+async def test_sftp_download_of_a_file_that(tmp_path, change):
+    (tmp_path / "server").mkdir()
+    log = tmp_path / "server" / "live.log"
+    content = os.urandom(600_000)
+    log.write_bytes(content)
+    class Live(asyncssh.SFTPServer):
+        def fstat(self, file_obj):
+            attrs = asyncssh.SFTPAttrs.from_local(super().fstat(file_obj))
+            if change != "grows":
+                attrs.size = 0 if change == "has no size" else attrs.size + 1
+            return attrs
+        def read(self, file_obj, offset, size):
+            if change == "grows" and log.stat().st_size < 700_000:
+                with log.open("ab") as file:
+                    file.write(b"another line\n" * 1000)
+            return super().read(file_obj, offset, size)
+    saved = tmp_path / "saved.log"
+    def download():
+        with TransferClient(host, known) as client:
+            client.download("live.log", saved)
+    async with sftp_server(tmp_path, Live) as (host, known):
+        if change == "becomes shorter":
+            with pytest.raises(OSError, match="became shorter"):
+                await asyncio.wait_for(asyncio.to_thread(download), 15)
+            assert not saved.exists()
+        else:
+            await asyncio.wait_for(asyncio.to_thread(download), 15)
+            assert saved.read_bytes() == content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("service", ["ftp", "older ftp", "sftp"])
+async def test_names_that_are_not_utf8_can_be_used(tmp_path, service):
+    root = tmp_path / "server"
+    (root / "Réseau").mkdir(parents=True)
+    (root / "mémo.txt").write_bytes(b"original")
+    copy = tmp_path / "copy.txt"
+    def exercise():
+        with TransferClient(host, known) as client:
+            folder, memo = entries = client.listdir(".")
+            assert [readable(entry["name"]) for entry in entries] == ["Réseau", "mémo.txt"]
+            assert memo["name"] != "mémo.txt" and folder["is_dir"] and memo["size"] == 8
+            client.download(memo["name"], copy)
+            assert copy.read_bytes() == b"original"
+            copy.write_bytes(b"replaced")
+            client.upload(copy, memo["name"], overwrite=True)
+            client.upload(copy, posixpath.join(folder["name"], "new.txt"))
+            assert [entry["name"] for entry in client.listdir(folder["name"])] == ["new.txt"]
+    if service == "sftp":
+        class Latin(asyncssh.SFTPServer):
+            def map_path(self, path):
+                return super().map_path(path.decode("latin-1").encode())
+            async def scandir(self, path):
+                async for entry in super().scandir(path):
+                    entry.filename = entry.filename.decode().encode("latin-1")
+                    yield entry
+        async with sftp_server(tmp_path, Latin) as (host, known):
+            await asyncio.wait_for(asyncio.to_thread(exercise), 15)
+    else:
+        authoriser = DummyAuthorizer()
+        authoriser.add_user("tester", "password", str(root), perm="elradfmwMT")
+        class Handler(FTPHandler):
+            authorizer, banner, encoding = authoriser, "Prêt", "latin-1"
+            proto_cmds = {name: command for name, command in FTPHandler.proto_cmds.items()
+                          if name != "MLSD" or service == "ftp"}
+        server = FTPServer(("127.0.0.1", 0), Handler)
+        stop, thread = start_ftp_server(server)
+        host = Host(name="FTP", address="127.0.0.1", protocol="ftp", port=server.socket.getsockname()[1],
+                    username="tester", password="password")
+        known = tmp_path / "known_hosts"
+        try:
+            exercise()
+        finally:
+            stop.set()
+            thread.join(2)
+    assert (root / "mémo.txt").read_bytes() == (root / "Réseau" / "new.txt").read_bytes() == b"replaced"
 
 
 def test_cancel_ftp_download_preserves_existing_file(tmp_path):

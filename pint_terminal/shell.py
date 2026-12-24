@@ -1,12 +1,13 @@
 """Shared desktop navigation and view controls."""
+from bisect import bisect_left
 from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter
 from PySide6.QtWidgets import (
-    QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QStyle, QStyledItemDelegate,
-    QStyleOptionViewItem, QVBoxLayout,
+    QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate,
+    QStyleOption, QStyleOptionViewItem, QVBoxLayout,
 )
 
 from .icons import icon, set_icon
@@ -19,6 +20,51 @@ def label(text, kind=None):
     if kind:
         result.setObjectName(kind)
     return result
+
+
+def literal(text):
+    """Tooltips and message boxes would show text that looks like HTML as HTML, loading its images."""
+    return f'<qt style="white-space:pre-wrap">{escape(text)}</qt>'
+
+
+class StatusLabel(QLabel):
+    """Shows up to two lines, so a long message cannot change the height of its row."""
+
+    _FLAGS = Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setTextFormat(Qt.PlainText)
+        self.setObjectName("muted")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+
+    def sizeHint(self):
+        return QSize(160, self.fontMetrics().lineSpacing() * 2 + 2)
+
+    minimumSizeHint = sizeHint
+
+    def shown_text(self):
+        """The text as painted, ending in an ellipsis if it has been shortened."""
+        area, metrics, text = self.contentsRect(), self.fontMetrics(), self.text()
+
+        def too_tall(shown):
+            return metrics.boundingRect(area, self._FLAGS, shown).height() > area.height()
+
+        def shortened(end):
+            return text[:end].rstrip() + "…"
+
+        # A device can send a very long message. Two lines never hold this much.
+        limit = 2000
+        if len(text) <= limit and not too_tall(text):
+            return text
+        return shortened(bisect_left(range(1, min(len(text), limit) + 1), True,
+                                     key=lambda end: too_tall(shortened(end))))
+
+    def paintEvent(self, _event):
+        option = QStyleOption()
+        option.initFrom(self)
+        self.style().drawItemText(QPainter(self), self.contentsRect(), self._FLAGS, option.palette,
+                                  self.isEnabled(), self.shown_text(), self.foregroundRole())
 
 
 def button(text, callback=None, primary=False, *, glyph=None, kind=None):

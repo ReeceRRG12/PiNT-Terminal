@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from contextlib import closing
+from contextlib import nullcontext
 from dataclasses import replace
 import json
 import os
@@ -20,7 +20,8 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from .models import Group, Host
+from .models import Group, Host, one_line
+from .recordings import RecordingError, RecordStore
 
 
 _FORMAT = "pint-workspace"
@@ -53,6 +54,12 @@ def _decode(value: Any, expected_length: int | None = None) -> bytes:
     return decoded
 
 
+def _candidates(password: str) -> list[str]:
+    """Allow for a line break pasted unseen, either now or when the workspace was created."""
+    bare = one_line(password) if isinstance(password, str) else ""
+    return list(dict.fromkeys((password, bare, bare + "\n"))) if bare else [password]
+
+
 def _derive(password: str, salt: bytes) -> bytes:
     if not isinstance(password, str) or not password:
         raise VaultError("Enter a workspace passphrase.")
@@ -65,7 +72,6 @@ def _derive(password: str, salt: bytes) -> bytes:
 def _atomic_write(path: Path, payload: bytes) -> None:
     temporary: str | None = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
         with os.fdopen(fd, "wb") as stream:
             os.chmod(temporary, 0o600)
@@ -75,6 +81,10 @@ def _atomic_write(path: Path, payload: bytes) -> None:
         os.replace(temporary, path)
         temporary = None
     except OSError as exc:
+        if not path.parent.is_dir():
+            # Making it again would split the workspace from its recordings.
+            raise VaultError(f"The workspace could not be saved because its folder is missing:\n{path.parent}\n\n"
+                             "If you moved or renamed the folder, put it back. If it is on another drive, reconnect the drive.") from exc
         raise VaultError("The workspace could not be saved. Check its location and available disk space.") from exc
     finally:
         if temporary is not None:
@@ -82,6 +92,12 @@ def _atomic_write(path: Path, payload: bytes) -> None:
                 os.unlink(temporary)
             except OSError:
                 pass
+
+
+def _taken(path: Path) -> bool:
+    """SQLite would merge even a -wal file left by an earlier workspace into a new one of the same name."""
+    recordings = path.with_suffix(".sessions.sqlite")
+    return path.exists() or recordings.exists() or Path(f"{recordings}-wal").exists()
 
 
 class Workspace:
@@ -93,6 +109,7 @@ class Workspace:
         self.settings = settings
         self.groups = list(groups) if groups is not None else []
         self.migration_backup_path: Path | None = None
+        self.left_out_recordings: list[dict[str, Any]] = []
         self._legacy_workspace_bytes: bytes | None = None
         self._salt = salt
         self._lock = threading.RLock()
@@ -139,11 +156,15 @@ class Workspace:
     @classmethod
     def create(cls, path: str | Path, password: str) -> Workspace:
         path = Path(path)
-        if path.exists() or path.with_suffix(".sessions.sqlite").exists():
+        if _taken(path):
             raise VaultError("A workspace or recordings file already exists at this location.")
         salt = os.urandom(16)
         workspace = cls(path, _derive(password, salt), salt, [], {})
-        workspace.save()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise VaultError("The workspace folder could not be created.") from exc
+        workspace.save(new=True)
         return workspace
 
     @classmethod
@@ -166,8 +187,15 @@ class Workspace:
             salt = _decode(envelope.get("salt"), 16)
             nonce = _decode(envelope.get("nonce"), 12)
             ciphertext = _decode(envelope.get("ciphertext"))
-            key = _derive(password, salt)
-            plaintext = AESGCM(key).decrypt(nonce, ciphertext, _AAD)
+            for candidate in _candidates(password):
+                key = _derive(candidate, salt)
+                try:
+                    plaintext = AESGCM(key).decrypt(nonce, ciphertext, _AAD)
+                    break
+                except InvalidTag:
+                    continue
+            else:
+                raise VaultError("The passphrase is incorrect or the workspace has been damaged.")
             payload = json.loads(plaintext)
             if (not isinstance(payload, dict) or type(payload.get("version")) is not int
                     or payload["version"] not in (1, _PAYLOAD_VERSION)):
@@ -194,15 +222,18 @@ class Workspace:
             if payload["version"] == 1:
                 workspace._legacy_workspace_bytes = raw
             return workspace
-        except InvalidTag as exc:
-            raise VaultError("The passphrase is incorrect or the workspace has been damaged.") from exc
         except (UnicodeError, json.JSONDecodeError, KeyError, TypeError, ValueError, RecursionError) as exc:
             if isinstance(exc, VaultError):
                 raise
             raise VaultError("The workspace content is invalid.") from exc
 
-    def save(self) -> None:
+    def save(self, *, new: bool = False) -> None:
         with self._lock:
+            # Without its own file, the recordings beside it could never be opened again, so replace it.
+            # If both have gone, they were moved, and a new file would split the workspace.
+            if not new and self.path.parent.is_dir() and not self.path.exists() and not self.recordings_path.exists():
+                raise VaultError(f"The workspace could not be saved because it is no longer in this folder:\n{self.path.parent}\n\n"
+                                 "If you moved or renamed its files, put them back.")
             try:
                 if not isinstance(self.settings, dict):
                     raise VaultError("Workspace settings must be an object.")
@@ -229,6 +260,13 @@ class Workspace:
             _atomic_write(self.path, encoded)
             self._legacy_workspace_bytes = None
 
+    def save_copy(self, path: str | Path) -> None:
+        """Save the devices and settings elsewhere. The recordings are not included."""
+        copy = Workspace(Path(path), self.key, self._salt, self.hosts, self.settings, self.groups)
+        if _taken(copy.path):
+            raise VaultError("A workspace or recordings file already exists at this location.")
+        copy.save(new=True)
+
     def _backup_legacy_workspace(self) -> None:
         """Preserve the original encrypted file before its first schema upgrade."""
         original = self._legacy_workspace_bytes
@@ -244,7 +282,6 @@ class Workspace:
         candidate: Path | None = None
         created = False
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             index = 1
             while True:
                 suffix = "" if index == 1 else f"-{index}"
@@ -269,50 +306,55 @@ class Workspace:
             raise VaultError("The original workspace backup could not be saved. "
                              "The workspace has not been upgraded. Check its location and available disk space.") from exc
 
-    def export_bundle(self, destination: str | Path) -> Path:
+    def export_bundle(self, destination: str | Path, store: RecordStore | None = None) -> Path:
+        """Export everything that can be imported again. Pass the recordings store if it is open.
+
+        Damaged recordings are listed in ``left_out_recordings``.
+        """
         destination = Path(destination)
         if destination.resolve() in {self.path.resolve(), self.recordings_path.resolve()}:
             raise VaultError("Choose a separate location for the portable bundle.")
-        with self._lock:
-            self.save()
-            temporary: str | None = None
-            try:
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.TemporaryDirectory(prefix="pint-export-") as staging:
-                    snapshot = Path(staging) / "sessions.sqlite"
-                    if self.recordings_path.exists():
-                        with closing(sqlite3.connect(self.recordings_path.resolve().as_uri() + "?mode=ro", uri=True)) as source:
-                            with closing(sqlite3.connect(snapshot)) as target:
-                                source.backup(target)
-                        if snapshot.stat().st_size > MAX_RECORDINGS_BYTES:
-                            raise VaultError("The recordings exceed the portable bundle size limit.")
-                    fd, temporary = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
-                    os.close(fd)
-                    os.chmod(temporary, 0o600)
-                    with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED) as archive:
-                        archive.write(self.path, "workspace.pint")
-                        if snapshot.exists():
-                            archive.write(snapshot, "sessions.sqlite")
-                    # Windows requires write access when flushing a file handle.
-                    with open(temporary, "r+b") as stream:
-                        os.fsync(stream.fileno())
-                    os.replace(temporary, destination)
-                    temporary = None
-                return destination
-            except (OSError, sqlite3.Error, zipfile.BadZipFile) as exc:
-                raise VaultError("The portable bundle could not be exported.") from exc
-            finally:
-                if temporary is not None:
-                    try:
-                        os.unlink(temporary)
-                    except OSError:
-                        pass
+        self.save()
+        self.left_out_recordings = []
+        temporary: str | None = None
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="pint-export-") as staging:
+                snapshot = Path(staging) / "sessions.sqlite"
+                if store or self.recordings_path.exists():
+                    with nullcontext(store) if store else RecordStore(self.recordings_path, self.key, existing_only=True) as source:
+                        self.left_out_recordings = source.copy_to(snapshot)
+                    if snapshot.stat().st_size > MAX_RECORDINGS_BYTES:
+                        raise VaultError("The recordings exceed the portable bundle size limit.")
+                fd, temporary = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
+                os.close(fd)
+                os.chmod(temporary, 0o600)
+                with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED) as archive:
+                    archive.write(self.path, "workspace.pint")
+                    if snapshot.exists():
+                        archive.write(snapshot, "sessions.sqlite")
+                # Windows requires write access when flushing a file handle.
+                with open(temporary, "r+b") as stream:
+                    os.fsync(stream.fileno())
+                os.replace(temporary, destination)
+                temporary = None
+            return destination
+        except RecordingError as exc:
+            raise VaultError(f"The portable bundle could not be exported. {exc}") from exc
+        except (OSError, sqlite3.Error, zipfile.BadZipFile) as exc:
+            raise VaultError("The portable bundle could not be exported.") from exc
+        finally:
+            if temporary is not None:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
 
     @classmethod
     def import_bundle(cls, source: str | Path, destination: str | Path, password: str) -> Workspace:
         destination = Path(destination)
         recordings = destination.with_suffix(".sessions.sqlite")
-        if destination.exists() or recordings.exists():
+        if _taken(destination):
             raise VaultError("Choose a new workspace location for this import.")
         installed_recordings = False
         try:
@@ -353,7 +395,6 @@ class Workspace:
                     database = staging_path / "sessions.sqlite"
                     if database.exists():
                         # Verify schema and authenticated payloads before committing either file.
-                        from .recordings import RecordStore, RecordingError
                         try:
                             store = RecordStore(database, workspace.key, existing_only=True)
                             try:

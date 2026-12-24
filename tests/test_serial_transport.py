@@ -1,6 +1,8 @@
 """Serial transport checks using only simulated adapters."""
 
 import asyncio
+import os
+import sys
 from unittest.mock import Mock, call
 
 import pytest
@@ -33,7 +35,7 @@ async def run_worker(worker):
 
 
 @pytest.mark.parametrize("flow", ["none", "rtscts", "xonxoff"])
-async def test_serial_line_settings_idle_reads_and_partial_writes(console, flow):
+async def test_serial_line_settings_idle_reads_and_partial_writes(console, monkeypatch, flow):
     worker, lookup, opener = console
     worker.host.baud_rate = 115200
     worker.host.data_bits = 7
@@ -42,6 +44,7 @@ async def test_serial_line_settings_idle_reads_and_partial_writes(console, flow)
     worker.host.flow_control = flow
     worker.host.auto_reconnect = True  # Even a stale setting must not reopen a reassigned port.
     port = opener.return_value
+    monkeypatch.setattr(transport, "_port_ready", lambda _port: True)
     port.read.side_effect = [
         b"", b"\xe2", b"\x82\xac# ", b"\r\n", b"\x1b[0m", b"\xff", b"\xe2",
         serial.SerialException("Adapter removed"),
@@ -70,7 +73,8 @@ async def test_serial_line_settings_idle_reads_and_partial_writes(console, flow)
     lookup.assert_called_once_with("COM12")
     opener.assert_called_once_with(
         port="COM12", baudrate=115200, bytesize=7, parity="E", stopbits=2, exclusive=True,
-        rtscts=flow == "rtscts", xonxoff=flow == "xonxoff", timeout=0, write_timeout=0.5)
+        rtscts=flow == "rtscts", xonxoff=flow == "xonxoff", timeout=0,
+        write_timeout=0.5 if flow == "none" else 0)
     assert "".join(output) == "€# \r\n\x1b[0m��"
     assert sent == "é\r\x03\x1b[A".encode()
     assert "Adapter removed" in worker._final_status
@@ -168,3 +172,98 @@ async def test_oversized_paste_stops_before_sending_a_partial_command(console, m
     assert "input buffer full" in worker._final_status
     port.write.assert_not_called()
     port.close.assert_called_once()
+
+
+@pytest.mark.parametrize("flow", ["rtscts", "xonxoff"])
+async def test_flow_control_waits_for_a_paused_device(console, monkeypatch, flow):
+    worker, _, opener = console
+    worker.host.flow_control = flow
+    port = opener.return_value
+    port.read.return_value = b""
+    checks, sent = [], bytearray()
+
+    def ready(_port):
+        checks.append(len(sent))
+        return len(checks) > 40  # Longer than the 0.5 second limit used without flow control.
+
+    def write(chunk):
+        # A driver can take part of a block, or nothing at all.
+        taken = chunk[:(len(checks) % 3) * 4]
+        sent.extend(taken)
+        if len(sent) == len(command):
+            worker.disconnect()
+        return len(taken)
+
+    command = b"switchport access vlan 12\rswitchport mode access\r"
+    monkeypatch.setattr(transport, "_port_ready", ready)
+    port.write.side_effect = write
+    worker.status.connect(lambda status: worker.send(command.decode()) if status == "Connected" else None)
+    await run_worker(worker)
+    assert checks[:40] == [0] * 40
+    assert sent == command
+    assert worker._final_status == "Disconnected"
+
+
+async def test_paused_device_can_still_be_read_and_disconnected(console, monkeypatch):
+    worker, _, opener = console
+    worker.host.flow_control = "xonxoff"
+    port = opener.return_value
+    port.read.side_effect = [b"", b"Busy, please wait"] + [b""] * 1000
+    monkeypatch.setattr(transport, "_port_ready", lambda _port: False)
+    worker.status.connect(lambda status: worker.send("show\r") if status == "Connected" else None)
+    output = []
+
+    def receive(text):
+        output.append(text)
+        worker.disconnect()
+
+    worker.output.connect(receive)
+    await run_worker(worker)
+    assert output == ["Busy, please wait"]
+    port.write.assert_not_called()
+    port.reset_output_buffer.assert_called_once()
+    port.close.assert_called_once()
+
+
+@pytest.mark.parametrize("waiting, ready", [(12, False), (0, True)])
+async def test_windows_port_is_ready_once_the_last_block_has_gone(monkeypatch, waiting, ready):
+    monkeypatch.setattr(transport.os, "name", "nt")
+    try:
+        assert transport._port_ready(Mock(out_waiting=waiting)) is ready
+    finally:
+        monkeypatch.undo()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Uses a POSIX pseudo-terminal")
+async def test_long_paste_survives_a_device_that_stops_reading(tmp_path, monkeypatch):
+    # A pseudo-terminal stands in for the adapter. Its buffer fills when the far end stops reading.
+    device, port = os.openpty()
+    os.set_blocking(device, False)
+    name = os.ttyname(port)
+    monkeypatch.setattr(transport, "require_serial_port", lambda _address: name)
+    host = Host(name="Console", protocol="serial", address=name, flow_control="xonxoff", auto_reconnect=False)
+    worker = SessionWorker(host, tmp_path / "known_hosts")
+    worker._loop = asyncio.get_running_loop()
+    paste = "".join(f"interface Gi1/0/{number}\r switchport access vlan 12\r" for number in range(200))
+    worker.status.connect(lambda status: worker.send(paste) if status == "Connected" else None)
+    worker._task = asyncio.create_task(worker._run_sessions())
+    received = bytearray()
+
+    async def drain(count):
+        while len(received) < count:
+            assert not worker._task.done(), worker._final_status
+            try:
+                received.extend(os.read(device, 512))
+            except BlockingIOError:
+                await asyncio.sleep(0.005)
+    try:
+        await asyncio.wait_for(drain(512), 5)
+        await asyncio.sleep(1.2)
+        await asyncio.wait_for(drain(len(paste)), 10)
+        assert received == paste.encode()
+        assert not worker._task.done(), worker._final_status
+    finally:
+        worker.disconnect()
+        await asyncio.wait_for(worker._task, 5)
+        os.close(port)
+        os.close(device)

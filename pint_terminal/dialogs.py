@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from .icons import set_icon
 from .models import (
     DEFAULT_PORTS, SERIAL_BAUD_RATES, SERIAL_FLOW_CONTROL, SERIAL_PARITY,
-    Group, Host, validate_serial_settings,
+    Group, Host, one_line, validate_serial_settings,
 )
 from .serial_ports import list_serial_ports
 from .serial_profiles import BUILTIN_PROFILES, custom_profiles, delete_profile, save_profile
@@ -503,7 +503,7 @@ class HostDialog(_SerialDialog):
             else:
                 values.update(
                     port=self.port.value(), username=self.username.text().strip(),
-                    password=self.password.text(), key_path=self.key.text().strip(),
+                    password=one_line(self.password.text()), key_path=self.key.text().strip(),
                     auto_reconnect=self.reconnect.isChecked(),
                     inherit_credentials=self.credential_source.currentIndex() == 0,
                 )
@@ -575,7 +575,7 @@ class GroupDialog(QDialog):
                         raise ValueError("A group with this name already exists. Choose another name.")
             self.result_group = Group(
                 name=name, username=self.username.text().strip(),
-                password=self.password.text(), key_path=self.key.text().strip(),
+                password=one_line(self.password.text()), key_path=self.key.text().strip(),
             ).validate()
             self.accept()
         except ValueError as exc:

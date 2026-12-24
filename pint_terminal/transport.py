@@ -6,6 +6,7 @@ import codecs
 from contextlib import closing
 from ipaddress import ip_address
 import os
+import select
 import struct
 import tempfile
 import threading
@@ -40,12 +41,61 @@ class ChangedHostKey(Exception):
         self.trust_snapshot = trust_snapshot
 
 
+class LoginRefused(ConnectionError):
+    """The device dropped the login, or opened no terminal after it. Trying again would repeat the password."""
+
+
 _TRUST_LOCK = threading.RLock()
 
 
+class TrustedKeys:
+    """Approved host keys for an open workspace, in known_hosts format.
+
+    They are held in memory because macOS clears old files from the temp
+    folder, even while an app still needs them.
+    """
+
+    def __init__(self, text=""):
+        self._data = text.encode("utf-8")
+
+    def exists(self):
+        return True
+
+    def read_bytes(self):
+        return self._data
+
+    def read_text(self, encoding="utf-8"):
+        return self._data.decode(encoding)
+
+    def write_bytes(self, data):
+        self._data = bytes(data)
+
+
+def _trust_source(value):
+    return value if isinstance(value, TrustedKeys) else Path(value)
+
+
+def _write_trust(target, data):
+    if isinstance(target, TrustedKeys):
+        target.write_bytes(data)
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".known-hosts-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def _match_known_hosts(path, host, address, port):
+    path = _trust_source(path)
     with _TRUST_LOCK:
-        content = Path(path).read_text(encoding="utf-8") if Path(path).exists() else ""
+        content = path.read_text(encoding="utf-8") if path.exists() else ""
     return _match_known_hosts_text(content, host, address, port)
 
 
@@ -98,12 +148,12 @@ def _trust_host_key(host, path: Path, exported_key: str):
         raise ChangedHostKey("SSH host key changed. Verify the device identity before changing trust.")
     if key in existing:
         return
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = _trust_source(path)
     name = address if port == 22 else f"[{address}]:{port}"
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as file:
-        file.write(f"{name} {key.export_public_key().decode().strip()}\n")
+    content = path.read_bytes() if path.exists() else b""
+    if content and not content.endswith(b"\n"):
+        content += b"\n"
+    _write_trust(path, content + f"{name} {key.export_public_key().decode().strip()}\n".encode("utf-8"))
 
 
 def _replacement_contents(snapshot, host, address, port, key):
@@ -156,27 +206,57 @@ def replace_host_key(host, path: Path, change: ChangedHostKey):
     key = asyncssh.import_public_key(change.public_key)
     if key.get_fingerprint() != change.fingerprint:
         raise ValueError("The SSH host key does not match the approved fingerprint.")
-    path = Path(path)
+    path = _trust_source(path)
     with _TRUST_LOCK:
         if not path.exists() or path.read_bytes() != change.trust_snapshot:
             raise ValueError("SSH trust has changed. Connect again before replacing its key.")
-        updated = _replacement_contents(change.trust_snapshot, change.host,
-                                        change.address, change.port, key)
-        fd, temporary = tempfile.mkstemp(prefix=".known-hosts-", dir=path.parent)
-        try:
-            with os.fdopen(fd, "wb") as file:
-                file.write(updated)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temporary, path)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+        _write_trust(path, _replacement_contents(change.trust_snapshot, change.host,
+                                                 change.address, change.port, key))
 
 
 class _HostKeyClient(asyncssh.SSHClient):
-    def __init__(self, path):
-        self.path, self.problem = Path(path), None
+    def __init__(self, path, *, password="", agent_last=False):
+        self.path, self.problem = _trust_source(path), None
+        self.connection = self.agent = None
+        self.agent_last = agent_last
+        self.password, self.password_sent, self.password_refused = password, False, False
+
+    def connection_made(self, conn):
+        self.connection = conn
+
+    def connection_lost(self, exc):
+        if self.connection:
+            # AsyncSSH does not give the reason to a terminal that is still opening.
+            self.connection.set_extra_info(lost=exc)
+        if self.agent:
+            self.agent.close()
+
+    def login_started(self):
+        # AsyncSSH sets this key only after the host key has been accepted.
+        return self.connection is not None and self.connection.get_server_host_key() is not None
+
+    def send_password(self):
+        self.password_sent = True
+        return self.password
+
+    # AsyncSSH asks for another password, in one of these ways, once the saved one is refused.
+    def password_auth_requested(self):
+        self.password_refused = self.password_sent
+
+    def kbdint_auth_requested(self):
+        self.password_refused = self.password_sent
+        return NotImplemented
+
+    async def public_key_auth_requested(self):
+        """Offer the SSH agent's keys once the device has refused the chosen one."""
+        if not self.agent_last:
+            return None
+        self.agent_last = False
+        try:
+            self.agent = await asyncssh.connect_agent()
+            return await self.agent.get_keys()
+        except (OSError, ValueError):
+            return None
 
     def validate_host_public_key(self, host, addr, port, key):
         key = key.convert_to_public()
@@ -203,30 +283,78 @@ class _HostKeyClient(asyncssh.SSHClient):
         return False
 
 
-async def connect_ssh(host, known_hosts_path):
-    path = Path(known_hosts_path)
-    verifier = _HostKeyClient(path)
-    kwargs = dict(host=host.address, port=int(host.port),
-                  known_hosts=lambda name, address, port: _match_known_hosts(path, name, address, port),
-                  client_factory=lambda: verifier, connect_timeout=15,
-                  login_timeout=30, keepalive_interval=15, keepalive_count_max=3)
+_ANSWER_SECONDS, _LOGIN_SECONDS = 15, 60
+# AsyncSSH's own reasons. A device can end the connection with the same error and its own text.
+_HUNG_UP = "Connection lost"
+_LOGIN_TIMED_OUT = "Login timeout expired"
+_LINK_LOST = "Server not responding to keepalive"
+# Hashes of the logins where a device refused the saved password but took a key.
+_KEY_LOGINS = set()
+
+
+async def connect_ssh(host, known_hosts):
+    trust = _trust_source(known_hosts)
+    verifier = _HostKeyClient(trust, password=host.password, agent_last=bool(host.key_path and not host.password))
+    login = hash((host.address, int(host.port), host.username, host.password))
+    # The saved device holds every setting. An alias in ~/.ssh/config would
+    # change the address after its host key had been approved.
+    kwargs = dict(host=host.address, port=int(host.port), config=None,
+                  known_hosts=lambda name, address, port: _match_known_hosts(trust, name, address, port),
+                  client_factory=lambda: verifier, login_timeout=_LOGIN_SECONDS,
+                  keepalive_interval=15, keepalive_count_max=3)
     if host.username:
         kwargs["username"] = host.username
     if host.password:
-        kwargs["password"] = host.password
+        kwargs["password"] = verifier.send_password
     if host.key_path:
         kwargs["client_keys"] = [str(Path(host.key_path).expanduser())]
+        # AsyncSSH offers every agent key before the chosen one, which can use up
+        # the device's login attempts. This matches none of them, and avoids
+        # waiting for the agent except on Windows, which finds it without a path.
+        kwargs["agent_path"], kwargs["agent_identities"] = None, [b""]
+    elif host.password and login not in _KEY_LOGINS:
+        # Every default key offered first uses up one of the device's login attempts.
+        kwargs["preferred_auth"] = "keyboard-interactive,password,publickey"
+    loop = asyncio.get_running_loop()
     try:
-        return await asyncssh.connect(**kwargs)
+        async with asyncio.timeout(None) as limit:
+            # A device can answer at once but take far longer to check a login,
+            # such as when its RADIUS server is down. AsyncSSH limits that part.
+            give_up = loop.call_later(
+                _ANSWER_SECONDS, lambda: verifier.login_started() or limit.reschedule(loop.time()))
+            try:
+                connection = await asyncssh.connect(**kwargs)
+            finally:
+                give_up.cancel()
+        if verifier.password_refused:
+            # Sending it on every connection could lock the account, and nothing would show why.
+            _KEY_LOGINS.add(login)
+        return connection
     except asyncssh.HostKeyNotVerifiable:
         if verifier.problem:
             raise verifier.problem from None
         raise
+    except asyncssh.PermissionDenied:
+        raise
+    except (asyncssh.DisconnectError, ConnectionError) as exc:
+        # Some devices hang up on a failed login, or take too long to refuse it.
+        # Retrying as if the link had dropped would keep sending the same
+        # password and could lock the account.
+        if not verifier.login_started():
+            raise
+        _KEY_LOGINS.discard(login)
+        reason = getattr(exc, "reason", "")
+        if reason == _LOGIN_TIMED_OUT:
+            reason = "The device did not answer the login in time."
+        elif reason in ("", _HUNG_UP):
+            reason = "The device ended the login. Check the saved login details."
+        raise LoginRefused(reason) from exc
 
 
 def error_text(exc):
     """Some errors, including connection timeouts, carry no message of their own."""
-    return str(exc) or ("The connection timed out." if isinstance(exc, TimeoutError) else type(exc).__name__)
+    return str(exc) or ("The connection timed out." if isinstance(exc, TimeoutError) else
+                        "The connection was closed." if isinstance(exc, EOFError) else type(exc).__name__)
 
 
 class _SerialWriter:
@@ -255,9 +383,19 @@ class _SerialWriter:
         with self._lock:
             if self._buffer is None:
                 raise serial.SerialException("Serial input buffer full. Reconnect and paste smaller blocks.")
-            chunk = self._buffer[:size]
+            chunk = bytes(self._buffer[:size])
             del self._buffer[:size]
             return chunk
+
+
+def _port_ready(port):
+    """Whether the port can take data now. A device using flow control can pause it for any length of time."""
+    if os.name == "nt":
+        return not port.out_waiting
+    return bool(select.select([], [port.fileno()], [], 0)[1])
+
+
+_OUTPUT_BLOCK = 65536
 
 
 class SessionWorker(QThread):
@@ -268,9 +406,9 @@ class SessionWorker(QThread):
     changed_host_key = Signal(object)
     ended = Signal()
 
-    def __init__(self, host, known_hosts_path: Path, parent=None):
+    def __init__(self, host, known_hosts, parent=None):
         super().__init__(parent)
-        self.host, self.known_hosts_path = host, Path(known_hosts_path)
+        self.host, self.known_hosts = host, _trust_source(known_hosts)
         self._loop = self._task = self._writer = self._connection = None
         self._attempt = None
         self._stop = threading.Event()
@@ -279,6 +417,11 @@ class SessionWorker(QThread):
         self._final_status = "Disconnected"
         self._cols, self._rows = 100, 30
         self.finished.connect(self._restart_after_finish)
+
+    @property
+    def columns(self) -> int:
+        """The width the device was told, which its output is laid out for."""
+        return self._cols
 
     def _restart_after_finish(self):
         if self._restart_requested:
@@ -310,6 +453,7 @@ class SessionWorker(QThread):
         while not self._stop.is_set():
             self._manual_reconnect = False
             self.status.emit("Connecting")
+            reason = ""
             started = asyncio.get_running_loop().time()
             try:
                 self._attempt = asyncio.create_task(self._session())
@@ -332,14 +476,15 @@ class SessionWorker(QThread):
                     self._final_status = f"Connection failed: {exc}"
                     self.error.emit(str(exc))
                 return
-            except (asyncssh.HostKeyNotVerifiable, asyncssh.PermissionDenied,
+            except (asyncssh.HostKeyNotVerifiable, asyncssh.PermissionDenied, LoginRefused,
                     asyncssh.KeyImportError, ValueError) as exc:
                 self._final_status = f"Connection failed: {exc}"
                 self.error.emit(str(exc))
                 return
             except Exception as exc:
-                self._final_status = f"Disconnected: {error_text(exc)}"
-                self.error.emit(error_text(exc))
+                reason = error_text(exc)
+                self._final_status = f"Disconnected: {reason}"
+                self.error.emit(reason)
             finally:
                 self._writer = None
                 if self._connection:
@@ -361,7 +506,7 @@ class SessionWorker(QThread):
                 failures = 0
             delay = min(30, 2 ** min(failures, 5))
             failures += 1
-            self.status.emit(f"Reconnecting in {delay}s")
+            self.status.emit(f"Reconnecting in {delay}s" + (f": {reason}" if reason else ""))
             try:
                 self._attempt = asyncio.create_task(asyncio.sleep(delay))
                 await self._attempt
@@ -374,35 +519,78 @@ class SessionWorker(QThread):
         if protocol == "serial":
             return await self._serial_session()
         if protocol == "ssh":
-            self._connection = await connect_ssh(self.host, self.known_hosts_path)
-            process = await self._connection.create_process(
-                term_type="xterm-256color", term_size=(self._cols, self._rows),
-                encoding="utf-8", errors="replace", stderr=asyncssh.STDOUT)
+            self._connection = await connect_ssh(self.host, self.known_hosts)
+            size = self._cols, self._rows
+            try:
+                process = await self._connection.create_process(
+                    term_type="xterm-256color", term_size=size,
+                    encoding="utf-8", errors="replace", stderr=asyncssh.STDOUT)
+            except (asyncssh.Error, ConnectionError) as exc:
+                self._connection.close()
+                await self._connection.wait_closed()
+                exc = self._connection.get_extra_info("lost") or exc
+                reason = getattr(exc, "reason", "")
+                if reason == _LINK_LOST or not isinstance(exc, (asyncssh.Error, ConnectionError)):
+                    raise exc
+                # The device chose this. Reconnecting would only send the password again.
+                raise LoginRefused("The device accepted the login but did not open a terminal" +
+                                   ("." if reason in ("", _HUNG_UP) else f": {reason}")) from exc
             self._writer = process.stdin
             self._process = process
             reader = process.stdout
         elif protocol == "telnet":
-            reader, writer = await asyncio.wait_for(telnetlib3.open_connection(
-                host=self.host.address, port=int(self.host.port), term="xterm-256color",
-                cols=self._cols, rows=self._rows, encoding="utf8", encoding_errors="replace",
-                connect_minwait=0.1, connect_maxwait=1.0), timeout=15)
+            size = self._cols, self._rows
+            clients = []
+
+            def new_client(**settings):
+                # By default telnetlib3 can report the size of the terminal PiNT was started from.
+                clients.append(telnetlib3.TelnetClient(**settings))
+                return clients[0]
+
+            try:
+                reader, writer = await asyncio.wait_for(telnetlib3.open_connection(
+                    host=self.host.address, port=int(self.host.port), term="xterm-256color",
+                    cols=size[0], rows=size[1], encoding="utf8", encoding_errors="replace",
+                    # Without this, telnetlib3 uses ASCII unless the device offers binary mode.
+                    force_binary=True, connect_minwait=0.1, connect_maxwait=1.0,
+                    client_factory=new_client), timeout=15)
+            except BaseException:
+                # Have an unfinished attempt closed too, or it keeps the device's line in use.
+                self._connection = clients[0].writer if clients else None
+                raise
             self._writer = self._connection = writer
             writer.set_ext_send_callback(telnetlib3.telopt.NAWS, lambda: (self._rows, self._cols))
         else:
             raise ValueError("Terminal connections support SSH, Telnet and serial")
         self.status.emit("Connected")
         self._final_status = "Disconnected"
+        if size != (self._cols, self._rows):
+            # The window was resized while the session was opening.
+            self.resize(self._cols, self._rows)
+        # telnetlib3 is very slow, and can split a character, when more than its
+        # read limit is waiting. Its own buffer bounds each read instead.
+        limit = 1 << 24 if protocol == "telnet" else _OUTPUT_BLOCK
         while not self._stop.is_set():
-            data = await reader.read(65536)
+            try:
+                data = await reader.read(limit)
+            except asyncssh.DisconnectError as exc:
+                # Many network devices end the connection on logout. A lost link resets or times out.
+                if exc.reason == _LINK_LOST:
+                    raise
+                return "Session ended" + ("" if exc.reason in ("", _HUNG_UP) else f": {exc.reason}")
             if not data:
+                if not reader.at_eof():
+                    continue  # Only part of a character has arrived.
                 break
-            self.output.emit(data)
+            for start in range(0, len(data), _OUTPUT_BLOCK):
+                self.output.emit(data[start:start + _OUTPUT_BLOCK])
         if protocol == "ssh":
-            await asyncio.wait_for(process.wait_closed(), timeout=5)
+            try:
+                await asyncio.wait_for(process.wait_closed(), timeout=5)
+            except TimeoutError:
+                pass  # The device finished its output but left the channel open.
             if process.exit_status is not None:
                 return f"Session ended (exit {process.exit_status})"
-            if self._connection.is_closed():
-                return None
         return "Session ended"
 
     async def _serial_session(self):
@@ -410,12 +598,13 @@ class SessionWorker(QThread):
         device = require_serial_port(host.address)
         if self._stop.is_set():
             return
+        paced = host.flow_control != "none"
         try:
             port = serial.Serial(
                 port=device, baudrate=host.baud_rate, bytesize=host.data_bits,
                 parity=host.parity, stopbits=host.stop_bits, exclusive=True,
                 rtscts=host.flow_control == "rtscts", xonxoff=host.flow_control == "xonxoff",
-                timeout=0, write_timeout=0.5)
+                timeout=0, write_timeout=0 if paced else 0.5)
         except (OSError, ValueError) as exc:
             raise ValueError(
                 f"Cannot open {device}. Check the settings and close other apps using the port. {exc}"
@@ -442,12 +631,14 @@ class SessionWorker(QThread):
                         break
                     if not pending:
                         pending = writer.take(chunk_size)
-                    idle = not data and not pending
-                    if pending:
+                    ready = bool(pending) and (not paced or _port_ready(port))
+                    idle = not data and not ready
+                    if ready:
                         written = port.write(pending)
-                        if not written:
+                        if not written and not paced:
                             raise serial.SerialTimeoutException("Serial write timed out.")
-                        pending = pending[written:]
+                        # Windows still reads this block after write() returns, so keep it until the next one.
+                        sent, pending = pending, pending[written:]
                     # An empty non-blocking serial read means idle, not EOF.
                     await asyncio.sleep(0.01 if idle else 0)
             finally:

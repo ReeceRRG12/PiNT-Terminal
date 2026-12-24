@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from contextlib import nullcontext
+from contextlib import contextmanager
 from collections import defaultdict
 import re
 import sys
+import time
 from typing import Callable
+import unicodedata
 
 import pyte
+from pyte import modes
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QKeyEvent, QKeySequence, QPainter, qGray
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QMenu
+from wcwidth import wcwidth
 
 from .theme import current_theme
 
@@ -42,9 +46,38 @@ LIGHT_ANSI_TEXT = {
 }
 
 
+_BLANK = pyte.screens.Char(" ")
+
+
+class _Row(pyte.screens.StaticDefaultDict):
+    """A screen row. It is part of the same line as the next row only if both say so.
+
+    Either one can be moved, cleared or replaced later, even after the first has
+    been saved to history.
+    """
+
+    wrapped = 0  # The column where its text ran on to the next row, or 0.
+    continues = False  # Whether text ran on to it from the row before.
+
+
+class _Cells(dict):
+    """Each character as a cell in one style, made once and then shared."""
+
+    def __init__(self, style):
+        self.style = style
+
+    def __missing__(self, char):
+        if len(self) >= 4096:
+            self.clear()
+        cell = self[char] = self.style._replace(data=char)
+        return cell
+
+
 class DiskScreen(pyte.Screen):
     """Persist rows as they leave the normal screen, never an alternate screen."""
 
+    _MAX_MARKS = 16
+    _RUNS = re.compile("[ -~]+|[^ -~]")
     _STATE = (
         "buffer", "cursor", "margins", "savepoints", "tabstops", "mode",
         "charset", "g0_charset", "g1_charset", "columns", "lines", "saved_columns",
@@ -55,16 +88,153 @@ class DiskScreen(pyte.Screen):
         self._reply = reply
         self.alternate = False
         self._normal_state = None
+        self._styles = {}
+        self._last_drawn = ""
         super().__init__(columns, lines)
+        self.buffer = defaultdict(lambda: _Row(self.default_char))
 
     def cells(self, row: int) -> list[dict]:
-        return [self.buffer[row][column]._asdict() for column in range(self.columns)]
+        line = self.buffer[row]
+        cells = [line[column]._asdict() for column in range(line.wrapped or self.columns)]
+        if line.wrapped:
+            cells[-1]["wrap"] = True
+        if line.continues:
+            cells[0]["cont"] = True
+        return cells
+
+    def _save_row(self, row):
+        line = self.buffer[row]
+        # Columns that were never written take the row's default. pyte can write one past the end.
+        width = line.wrapped or (min(max(line, default=-1) + 1, self.columns) if line.default == _BLANK else self.columns)
+        cells = [line[column] for column in range(width)]
+        while cells and not line.wrapped and cells[-1] == _BLANK:
+            cells.pop()
+        self._append(cells, bool(line.wrapped), line.continues)
+
+    def _save_visible_rows(self):
+        used = [row for row, cells in self.buffer.items() if any(cell.data.strip() for cell in cells.values())]
+        for row in range(max(used, default=-1) + 1):
+            self._save_row(row)
 
     def index(self):
         top, bottom = self.margins or (0, self.lines - 1)
-        if not self.alternate and top == 0 and bottom == self.lines - 1 and self.cursor.y == bottom:
-            self._append(self.cells(top))
+        # A program can reserve rows at the bottom. Text above them still scrolls away.
+        if not self.alternate and top == 0 and self.cursor.y == bottom:
+            self._save_row(top)
         super().index()
+
+    def linefeed(self):
+        line, below = self.buffer.get(self.cursor.y), self.buffer.get(self.cursor.y + 1, {})
+        if line and line.wrapped and not any(cell.data.strip() for cell in below.values()):
+            line.wrapped = 0  # The rest of the line has been cleared, so this ends it.
+        super().linefeed()
+
+    def cursor_down(self, count=None):
+        super().cursor_down(count)
+        # pyte also calls this without a count, when text wraps. Shells turn bracketed
+        # paste on while a command is typed, and off before it runs.
+        if count is not None and (2004 << 5) not in self.mode:
+            above, row = self.buffer.get(self.cursor.y - 1), self.buffer.get(self.cursor.y, {})
+            if above and above.wrapped and not any(cell.data.strip() for cell in row.values()):
+                above.wrapped = 0  # zsh leaves a shortened command like this, then prints its output here.
+
+    def draw(self, data):
+        """Draw text as pyte does, without stopping at a character that takes no space."""
+        cursor = self.cursor
+        cells = self._styles.get(cursor.attrs)
+        if cells is None:
+            if len(self._styles) >= 256:
+                self._styles.clear()
+            cells = self._styles[cursor.attrs] = _Cells(cursor.attrs)
+        autowrap, insert = modes.DECAWM in self.mode, modes.IRM in self.mode
+        for text in self._RUNS.findall(data):
+            width = 1 if " " <= text[0] <= "~" else wcwidth(text)
+            if width <= 0:
+                # Accents, emoji selectors and the later parts of a Korean syllable.
+                if unicodedata.category(text)[0] in "LM":
+                    self._combine(text)
+                continue
+            self._last_drawn = text[-1]
+            while text:
+                if cursor.x + width > self.columns:
+                    if autowrap:
+                        self._wrap()
+                    else:
+                        cursor.x = max(0, self.columns - width)
+                count = max(1, min(len(text), self.columns - cursor.x))
+                if insert:
+                    self.insert_characters(count * width)
+                line, end = self.buffer[cursor.y], cursor.x + count * width
+                if width == 1:
+                    line.update(zip(range(cursor.x, end), map(cells.__getitem__, text[:count])))
+                else:
+                    line[cursor.x] = cells[text]
+                    if cursor.x + 1 < self.columns:
+                        line[cursor.x + 1] = cells[""]  # The second half of a wide character.
+                if 0 < line.wrapped <= end:
+                    line.wrapped = 0
+                cursor.x, text = min(end, self.columns), text[count:]
+        self.dirty.add(cursor.y)
+
+    def _wrap(self):
+        line = self.buffer[self.cursor.y]
+        if self.cursor.x < self.columns:
+            line[self.cursor.x] = self.cursor.attrs._replace(data="")  # A wide character did not fit.
+        line.wrapped = self.columns
+        self.carriage_return()
+        self.index()
+        self.buffer[self.cursor.y].continues = True
+
+    def _combine(self, mark):
+        """Add a character that takes no space to the one before it."""
+        line, column = self.buffer[self.cursor.y], self.cursor.x - 1
+        if column > 0 and not line[column].data:
+            column -= 1
+        if column >= 0 and len(line[column].data) < self._MAX_MARKS:
+            line[column] = line[column]._replace(data=unicodedata.normalize("NFC", line[column].data + mark))
+
+    def tab(self):
+        if self.cursor.x < self.columns:  # A full row stays full, and the next character wraps.
+            super().tab()
+
+    def repeat_character(self, count=1):
+        # Programs repeat within a row. More would let a few bytes fill the whole history.
+        self.draw(self._last_drawn * min(count or 1, self.columns))
+
+    def _origin(self):
+        """The row that programs count from. pyte fails in origin mode if no scrolling region has been set."""
+        return self.margins.top if self.margins and modes.DECOM in self.mode else 0
+
+    def cursor_to_line(self, line=None):
+        self.cursor.y = (line or 1) - 1 + self._origin()
+        self.ensure_vbounds()
+
+    def report_device_status(self, mode=0):
+        if mode == 6:
+            self.write_process_input(f"\x1b[{self.cursor.y + 1 - self._origin()};{self.cursor.x + 1}R")
+        else:
+            super().report_device_status(mode)
+
+    def start_session(self):
+        """Give a new connection a normal screen, on a clean line below what the last one left."""
+        self._leave_alternate()
+        if modes.DECSCNM in self.mode:
+            super().reset_mode(modes.DECSCNM >> 5, private=True)
+        rows = dict(self.buffer)
+        super().reset()
+        self.buffer.update(rows)
+        self.savepoints.clear()
+        used = [row for row, cells in rows.items() if any(cell.data.strip() for cell in cells.values())]
+        if used:
+            self.cursor.y = max(used)
+            self.index()
+            self._start_row()
+
+    def reset(self):
+        # Rows are saved again once a full reset has returned to the normal screen.
+        self._leave_alternate()
+        self._save_visible_rows()
+        super().reset()
 
     def resize(self, lines=None, columns=None):
         new_lines, new_columns = lines or self.lines, columns or self.columns
@@ -81,16 +251,20 @@ class DiskScreen(pyte.Screen):
         top_drop = reduction - bottom_drop
         if not self.alternate:
             for row in range(top_drop):
-                self._append(self.cells(row))
+                self._save_row(row)
         self.buffer = defaultdict(self.buffer.default_factory, {
             row - top_drop: cells for row, cells in self.buffer.items()
             if top_drop <= row < self.lines - bottom_drop
         })
         if new_columns < self.columns:
             for cells in self.buffer.values():
+                if cells.wrapped > new_columns:
+                    cells.wrapped = 0
                 for column in list(cells):
                     if column >= new_columns:
                         cells.pop(column)
+        self.tabstops = {stop for stop in self.tabstops if stop < new_columns}
+        self.tabstops.update(stop for stop in range(8, new_columns, 8) if stop >= self.columns)
         self.cursor.y = max(0, min(self.cursor.y - top_drop, new_lines - 1))
         if new_columns != self.columns:
             self.cursor.x = min(self.cursor.x, new_columns - 1)
@@ -110,15 +284,53 @@ class DiskScreen(pyte.Screen):
             self.savepoints[:] = [saved]
 
     def erase_in_display(self, how=0, *args, **kwargs):
+        if how == 3:
+            return  # This asks for the scrollback to be deleted, not the screen.
         # Keep completed normal-screen content available after a shell's clear.
         if how == 2 and not self.alternate:
-            last = -1
-            for row in range(self.lines):
-                if any(cell.data.strip() for cell in self.buffer[row].values()):
-                    last = row
-            for row in range(last + 1):
-                self._append(self.cells(row))
+            self._save_visible_rows()
         super().erase_in_display(how, *args, **kwargs)
+        for row, cells in self.buffer.items():
+            if how == 2 or (row > self.cursor.y if how == 0 else row < self.cursor.y):
+                cells.wrapped, cells.continues = 0, False
+        if how == 0 and self.cursor.x == 0:
+            self._start_row()
+
+    def erase_in_line(self, how=0, private=False):
+        super().erase_in_line(how, private)
+        self._erased_to(self.cursor.x + 1 if how == 1 else self.columns)
+        if how == 2:
+            self._start_row()
+
+    def erase_characters(self, count=None):
+        super().erase_characters(count)
+        self._erased_to(self.cursor.x + (count or 1))
+
+    def delete_characters(self, count=None):
+        super().delete_characters(count)
+        self._erased_to(self.columns)
+
+    def insert_characters(self, count=None):
+        super().insert_characters(count)
+        line = self.buffer[self.cursor.y]
+        line.pop(self.columns, None)  # pyte keeps one character that was pushed off the end.
+        if line.wrapped < self.columns:
+            line.wrapped = 0
+
+    def _erased_to(self, column):
+        """Text cannot run on from a row that has lost its end."""
+        line = self.buffer[self.cursor.y]
+        if column >= line.wrapped:
+            line.wrapped = 0
+
+    def _start_row(self):
+        """Separate this row from the one above.
+
+        After output with no final newline, zsh and fish print spaces until they
+        reach a new row, then clear it like this for the prompt. While a long
+        command is being typed they only clear to the end of the row.
+        """
+        self.buffer[self.cursor.y].continues = False
 
     def _enter_alternate(self):
         if self.alternate:
@@ -188,15 +400,25 @@ class DiskScreen(pyte.Screen):
 
 
 class TerminalStream(pyte.Stream):
-    csi = dict(pyte.Stream.csi, S="scroll_up", T="scroll_down")
-    events = pyte.Stream.events | {"scroll_up", "scroll_down"}
+    csi = dict(pyte.Stream.csi, S="scroll_up", T="scroll_down", b="repeat_character")
+    events = pyte.Stream.events | {"scroll_up", "scroll_down", "repeat_character"}
     _CSI = re.compile(r"(?:\x1b\[|\x9b)(\??)([0-9;]*)([@-~])")
+    _CONTROL = re.compile("[\x1b\x9b\x9d]")
+    # pyte would print part of a longer escape sequence, or lose its place in the output.
+    _ESCAPE = re.compile("\x1b(?:[^ -/]|[#%()].)", re.DOTALL)
+    # It reads the rest of any other string as new output, or waits for a second end.
+    _TITLE = re.compile("(?:\x1b]|\x9d)[012];")
 
     def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.restart()
+
+    def restart(self):
+        """Forget a control sequence that was cut off when a connection ended."""
         self._control_state = "text"
         self._control_buffer = ""
         self._control_discard = False
-        super().__init__(*args, **kwargs)
+        self._initialize_parser()
 
     @classmethod
     def _supported_csi(cls, sequence):
@@ -230,25 +452,31 @@ class TerminalStream(pyte.Stream):
         is still retained by the recording layer. CSI parameters are bounded
         before pyte converts them to integers or stores its parameter list.
         """
-        if self._control_state == "text" and not any(c in data for c in ("\x1b", "\x9b", "\x9d")):
-            return super().feed(data)
-        output = []
-        for char in data:
+        output, position = [], 0
+        while position < len(data):
             state = self._control_state
             if state == "text":
-                if char in ("\x1b", "\x9b", "\x9d"):
-                    self._control_state = {"\x1b": "escape", "\x9b": "csi", "\x9d": "osc"}[char]
-                    self._control_buffer = char
-                    self._control_discard = False
-                else:
-                    output.append(char)
+                start = self._CONTROL.search(data, position)
+                if start is None:
+                    output.append(data[position:])
+                    break
+                output.append(data[position:start.start()])
+                position, char = start.end(), start.group()
+                self._control_state = {"\x1b": "escape", "\x9b": "csi", "\x9d": "osc"}[char]
+                self._control_buffer = char
+                self._control_discard = False
                 continue
+            char = data[position]
+            position += 1
             if state == "escape":
+                if char == "\x1b":
+                    self._control_buffer = ""  # The last sequence was cut short.
                 self._control_buffer += char
-                if char in ("]", "["):
+                if self._control_buffer in ("\x1b]", "\x1b["):
                     self._control_state = "osc" if char == "]" else "csi"
-                else:
-                    output.append(self._control_buffer)
+                elif char != "\x1b" and (not " " <= char <= "/" or len(self._control_buffer) > 8):
+                    if self._ESCAPE.fullmatch(self._control_buffer):
+                        output.append(self._control_buffer)
                     self._control_state, self._control_buffer = "text", ""
                 continue
             if not self._control_discard:
@@ -271,7 +499,10 @@ class TerminalStream(pyte.Stream):
                     complete, self._control_discard = True, True
             if complete:
                 if not self._control_discard:
-                    output.append(self._supported_csi(self._control_buffer) if state == "csi" else self._control_buffer)
+                    if state == "csi":
+                        output.append(self._supported_csi(self._control_buffer))
+                    elif self._TITLE.match(self._control_buffer):
+                        output.append(self._control_buffer)
                 self._control_state, self._control_buffer = "text", ""
                 self._control_discard = False
         if output:
@@ -335,6 +566,7 @@ def key_sequence(event: QKeyEvent, application_cursor=False) -> str:
 
 
 class TerminalWidget(QAbstractScrollArea):
+    _SLICE = 1024
     input_ready = Signal(str)
     resized = Signal(int, int)
     failed = Signal(str)
@@ -351,6 +583,7 @@ class TerminalWidget(QAbstractScrollArea):
         self._logical_maximum = 0
         self._wheel_rows = 0.0
         self._last_error = None
+        self._new_rows = []
         self._find_query = ""
         self._find_match = None
         self._find_state = None
@@ -387,12 +620,25 @@ class TerminalWidget(QAbstractScrollArea):
     def sizeHint(self):
         return QSize(80 * self._cell_width + self._padding * 2 + 10, 24 * self._cell_height + self._padding * 2)
 
-    def _append_line(self, cells):
-        blank = pyte.screens.Char(" ")._asdict()
-        while cells and cells[-1] == blank:
-            cells.pop()
-        self.store.append_line(self.session_id, cells)
+    def _append_line(self, *row):
+        self._new_rows.append(row)
         self._history_count += 1
+
+    @contextmanager
+    def _changing_screen(self):
+        """Save every row that a change moves into history together, once it is done."""
+        try:
+            yield
+            if self._new_rows:
+                self.store.append_lines(self.session_id, self._new_rows)
+        except Exception as error:
+            try:
+                self._history_count = self.store.line_count(self.session_id)
+            except Exception:
+                pass
+            self._error(error)
+        finally:
+            self._new_rows = []
 
     def _error(self, error):
         message = f"Terminal history could not be read or saved: {error}"
@@ -400,18 +646,31 @@ class TerminalWidget(QAbstractScrollArea):
             self._last_error = message
             self.failed.emit(message)
 
-    def feed(self, text: str):
+    def feed(self, text: str, seconds=None) -> str:
+        """Draw received text. With a time limit, return the part there was no time for."""
+        deadline = None if seconds is None else time.monotonic() + seconds
+
+        def draw():
+            nonlocal text
+            while text:
+                part, text = text[:self._SLICE], text[self._SLICE:]
+                self.stream.feed(part)
+                if deadline is not None and time.monotonic() >= deadline:
+                    return
+
+        self._change(draw)
+        return text
+
+    def start_session(self):
+        """Separate a new connection from whatever the previous one left on screen."""
+        self.stream.restart()
+        self._change(self.screen.start_session)
+
+    def _change(self, draw):
         follow = self._top_line >= self._logical_maximum
         old_alternate = self.screen.alternate
-        try:
-            with getattr(self.store, "transaction", nullcontext)():
-                self.stream.feed(text)
-        except Exception as error:
-            try:
-                self._history_count = self.store.line_count(self.session_id)
-            except Exception:
-                pass
-            self._error(error)
+        with self._changing_screen():
+            draw()
         if old_alternate != self.screen.alternate:
             self._selection_start = self._selection_end = None
             self.cancel_find()
@@ -422,6 +681,8 @@ class TerminalWidget(QAbstractScrollArea):
 
     def set_connected(self, connected: bool):
         self._connected = connected
+        if connected:
+            self._last_error = None  # The same failure must stop this connection too.
         self.viewport().update()
 
     @property
@@ -503,7 +764,7 @@ class TerminalWidget(QAbstractScrollArea):
             self._error(error)
             return
         selection = self._selection()
-        base_font = self.font()
+        fonts, pen = {}, None
         for row_offset, cells in enumerate(rows):
             y = self._padding + row_offset * self._cell_height
             logical_row = self._top_line + row_offset
@@ -528,16 +789,22 @@ class TerminalWidget(QAbstractScrollArea):
                     fg, bg = bg, fg
                 if selection and selection[0] <= (logical_row, column) < selection[1]:
                     bg, fg = highlight, foreground
-                width = 2 if column + 1 < len(cells) and cells[column + 1].get("data") == "" else 1
-                rect = QRect(x, y, self._cell_width * width, self._cell_height)
-                painter.fillRect(rect, bg)
-                font = QFont(base_font)
-                font.setBold(bool(cell.get("bold")))
-                font.setItalic(bool(cell.get("italics")))
-                font.setUnderline(bool(cell.get("underscore")))
-                font.setStrikeOut(bool(cell.get("strikethrough")))
-                painter.setFont(font)
-                painter.setPen(fg)
+                if bg != background:
+                    width = 2 if column + 1 < len(cells) and cells[column + 1].get("data") == "" else 1
+                    painter.fillRect(QRect(x, y, self._cell_width * width, self._cell_height), bg)
+                style = tuple(bool(cell.get(name)) for name in ("bold", "italics", "underscore", "strikethrough"))
+                if data == " " and not any(style[2:]):
+                    continue
+                if style not in fonts:
+                    font = fonts[style] = QFont(self.font())
+                    font.setBold(style[0])
+                    font.setItalic(style[1])
+                    font.setUnderline(style[2])
+                    font.setStrikeOut(style[3])
+                if pen != (style, fg):
+                    pen = style, fg
+                    painter.setFont(fonts[style])
+                    painter.setPen(fg)
                 painter.drawText(x, y + self._ascent, data)
         cursor = self.screen.cursor
         cursor_row = cursor.y + (0 if self.screen.alternate else self._history_count) - self._top_line
@@ -556,11 +823,8 @@ class TerminalWidget(QAbstractScrollArea):
         lines = self._visible_rows()
         if (columns, lines) != (self.screen.columns, self.screen.lines):
             follow = self._top_line >= self._logical_maximum
-            try:
-                with getattr(self.store, "transaction", nullcontext)():
-                    self.screen.resize(columns=columns, lines=lines)
-            except Exception as error:
-                self._error(error)
+            with self._changing_screen():
+                self.screen.resize(columns=columns, lines=lines)
             self._selection_start = self._selection_end = None
             self.cancel_find()
             self._find_match = None
@@ -596,6 +860,8 @@ class TerminalWidget(QAbstractScrollArea):
 
     def inputMethodEvent(self, event):
         if self._connected and event.commitString():
+            self._selection_start = self._selection_end = None
+            self.scroll_to_line(self._logical_maximum)
             self.input_ready.emit(event.commitString())
         event.accept()
 
@@ -607,10 +873,11 @@ class TerminalWidget(QAbstractScrollArea):
             return
         if self.screen.bracketed_paste:
             # Clipboard text must not be able to end the paste and run as input.
-            text = re.sub("[\x1b\x9b]", "", text)
+            text = re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
             text = "\x1b[200~" + text + "\x1b[201~"
         else:
             text = text.replace("\n", "\r")
+        self.scroll_to_line(self._logical_maximum)
         self.input_ready.emit(text)
 
     def selected_text(self):
@@ -618,15 +885,18 @@ class TerminalWidget(QAbstractScrollArea):
         if not selection or selection[0] == selection[1]:
             return ""
         (first_row, first_col), (last_row, last_col) = selection
-        output = []
+        output, runs_on = [], False
         # Only an explicit copy materialises the requested text for the clipboard.
         for start in range(first_row, last_row + 1, 256):
             for offset, row in enumerate(self._rows(start, min(256, last_row + 1 - start))):
                 number = start + offset
                 left = first_col if number == first_row else 0
                 right = last_col if number == last_row else len(row)
-                output.append("".join(cell.get("data", " ") for cell in row[left:right]).rstrip())
-        return "\n".join(output)
+                if output and not (runs_on and row and row[0].get("cont")):
+                    output[-1] = output[-1].rstrip() + "\n"
+                output.append("".join(cell.get("data", " ") for cell in row[left:right]))
+                runs_on = row and row[-1].get("wrap")
+        return "".join(output[:-1]) + output[-1].rstrip() if output else ""
 
     def select_all(self):
         """Select the complete current buffer, including disk-backed history."""
@@ -784,7 +1054,8 @@ class TerminalWidget(QAbstractScrollArea):
         row, column = self._point_cell(event.position().toPoint())
         try:
             rows = self._rows(row, 1)
-            text = "".join(cell.get("data", " ") for cell in rows[0]) if rows else ""
+            # One entry for each column, as a wide character has an empty second cell.
+            text = [cell.get("data", " ") for cell in rows[0]] if rows else []
             start, end = min(column, len(text)), min(column, len(text))
             while start > 0 and not text[start - 1].isspace():
                 start -= 1
