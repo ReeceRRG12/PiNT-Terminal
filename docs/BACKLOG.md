@@ -4,13 +4,14 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.7.4 fixes four connection faults left from the second review: saved passwords on devices that accept only one of the two kinds of password login they offer, SSH agents that never answer, devices with only a DSA host key, and Telnet devices that close as you type. It still needs a check on real devices.
+
 Version 0.7.3 moves to AsyncSSH 2.25 and connects to older switches that need SHA-1 key exchanges or CBC ciphers. It still needs a check on real switches of that age.
 
 Version 0.7.2 fixes 32 bugs from a second full code review. They cover connections, the terminal, recordings, exports, file transfers and closing when the workspace cannot be saved. Some fixes still need a check on real equipment: exporting from a network share and serial flow control on Windows, how switches end a session when they reload, and the Mac app on macOS 15.4.
 
-Smaller faults from the same review are still open:
+Smaller faults from that review are still open:
 
-- **Connections** · A new device that has only a DSA host key cannot be approved. A device that offers two kinds of password login but accepts only the plain one refuses a saved password. If a Telnet device closes just as you type, its last output can be lost and PiNT reconnects. An SSH agent that never answers stops logins that use agent or default keys and, on Windows, a chosen key too.
 - **Transfers** · FTP servers without MLSD that answer 550 or 450 for an empty folder, which then cannot be opened or uploaded to. **Save As** asks about replacement again if the queue was busy. Approving a host key from the queue marks that file as failed. Downloads are saved with private permissions, so a replaced script is no longer executable.
 - **Navigation** · Local **Back** stays on a folder that has been deleted. A mouse wheel over a form can change its values. An `&` is missing from tab names.
 - **Device form** · Switching between SSH and SFTP resets a custom port.

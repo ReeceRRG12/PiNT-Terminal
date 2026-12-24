@@ -8,8 +8,10 @@ from ipaddress import ip_address
 import os
 import select
 import struct
+import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import asyncssh
@@ -215,15 +217,82 @@ def replace_host_key(host, path: Path, change: ChangedHostKey):
                                                  change.address, change.port, key))
 
 
+# How long an SSH agent has to list its keys. Its owner may have to unlock it first.
+_AGENT_SECONDS = 20
+
+
+class _Agent:
+    """AsyncSSH's link to the SSH agent. It is left alone until wanted, and if the agent does not answer."""
+    _frozen = None  # The last check that got no answer. On Windows it lasts until the agent answers.
+
+    def __init__(self, agent, *, wanted):
+        self._agent, self.wanted, self.silent = agent, wanted, None
+
+    async def _check(self):
+        if not self.wanted:
+            raise ValueError("The SSH agent is not in use.")
+        if self.silent is None:
+            self.silent = not await self._answers()
+        if self.silent:
+            raise ValueError("The SSH agent did not answer.")
+
+    async def _answers(self):
+        """AsyncSSH has no time limit and, on Windows, stops its whole thread. Ask from another one first."""
+        if _Agent._frozen and _Agent._frozen.is_alive():
+            return False
+        loop, answered = asyncio.get_running_loop(), asyncio.Event()
+
+        async def list_keys():
+            async with asyncio.timeout(_AGENT_SECONDS), await asyncssh.connect_agent() as agent:
+                await agent.get_keys()
+
+        def ask():
+            try:
+                asyncio.run(list_keys())
+            except TimeoutError:
+                return
+            except Exception:
+                pass  # There is no agent, or it has a fault that AsyncSSH will find too.
+            try:
+                loop.call_soon_threadsafe(answered.set)
+            except RuntimeError:
+                pass  # The session has ended.
+
+        thread = threading.Thread(target=ask, daemon=True)  # So that it cannot keep the app open.
+        thread.start()
+        try:
+            await asyncio.wait_for(answered.wait(), _AGENT_SECONDS)
+        except TimeoutError:
+            _Agent._frozen = thread
+        return answered.is_set()
+
+    async def bind_session(self, *args):
+        await self._check()
+        await self._agent.bind_session(*args)
+
+    async def get_keys(self, identities=None):
+        await self._check()
+        return await self._agent.get_keys(identities)
+
+    def close(self):
+        self._agent.close()
+
+    async def wait_closed(self):
+        await self._agent.wait_closed()
+
+
 class _HostKeyClient(asyncssh.SSHClient):
-    def __init__(self, path, *, password="", agent_last=False):
+    def __init__(self, path, *, password="", agent_last=False, use_agent=True):
         self.path, self.problem = _trust_source(path), None
         self.connection = self.agent = None
-        self.agent_last = agent_last
+        self.agent_last, self.use_agent = agent_last, use_agent
         self.password, self.password_sent, self.password_refused = password, False, False
+        self.still_offered = set()
 
     def connection_made(self, conn):
         self.connection = conn
+        if conn._agent:
+            self.agent = conn._agent = _Agent(conn._agent, wanted=self.use_agent)
         choose = conn._choose_signature_alg
 
         def choose_signature(pair):
@@ -239,8 +308,6 @@ class _HostKeyClient(asyncssh.SSHClient):
         if self.connection:
             # AsyncSSH does not give the reason to a terminal that is still opening.
             self.connection.set_extra_info(lost=exc)
-        if self.agent:
-            self.agent.close()
 
     def login_started(self):
         # AsyncSSH sets this key only after the host key has been accepted.
@@ -250,23 +317,27 @@ class _HostKeyClient(asyncssh.SSHClient):
         self.password_sent = True
         return self.password
 
-    # AsyncSSH asks for another password, in one of these ways, once the saved one is refused.
+    # AsyncSSH asks for another password, in each way the device takes, once the saved one is refused.
     def password_auth_requested(self):
-        self.password_refused = self.password_sent
+        self._ask_again("password")
 
     def kbdint_auth_requested(self):
-        self.password_refused = self.password_sent
+        self._ask_again("keyboard-interactive")
         return NotImplemented
+
+    def _ask_again(self, kind):
+        self.password_refused = self.password_sent
+        if self.password_sent:
+            self.still_offered.add(kind)
 
     async def public_key_auth_requested(self):
         """Offer the SSH agent's keys once the device has refused the chosen one."""
-        if not self.agent_last:
+        if not self.agent_last or not self.agent:
             return None
-        self.agent_last = False
+        self.agent_last, self.agent.wanted = False, True
         try:
-            self.agent = await asyncssh.connect_agent()
             return await self.agent.get_keys()
-        except (OSError, ValueError):
+        except ValueError:
             return None
 
     def validate_host_public_key(self, host, addr, port, key):
@@ -301,12 +372,25 @@ _LOGIN_TIMED_OUT = "Login timeout expired"
 _LINK_LOST = "Server not responding to keepalive"
 # Hashes of the logins where a device refused the saved password but took a key.
 _KEY_LOGINS = set()
+# Hashes of the logins to send as a plain password first, because the device refused keyboard-interactive.
+_PLAIN_LOGINS = set()
+
+
+def _send_another_way(login, plain_first):
+    """Start the next connection with the kind of password login that this one did not start with."""
+    if plain_first:
+        _PLAIN_LOGINS.discard(login)
+    else:
+        _PLAIN_LOGINS.add(login)
 
 
 async def connect_ssh(host, known_hosts):
     trust = _trust_source(known_hosts)
-    verifier = _HostKeyClient(trust, password=host.password, agent_last=bool(host.key_path and not host.password))
+    # AsyncSSH offers every agent key before the chosen one, which can use up the device's login attempts.
+    verifier = _HostKeyClient(trust, password=host.password, use_agent=not host.key_path,
+                              agent_last=bool(host.key_path and not host.password))
     login = hash((host.address, int(host.port), host.username, host.password))
+    plain_first = login in _PLAIN_LOGINS
     # The saved device holds every setting. An alias in ~/.ssh/config would
     # change the address after its host key had been approved.
     kwargs = dict(host=host.address, port=int(host.port), config=None,
@@ -316,22 +400,23 @@ async def connect_ssh(host, known_hosts):
                   # Some older devices offer only these, which AsyncSSH leaves out. This adds them last.
                   kex_algs="+diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1",
                   encryption_algs="+aes256-cbc,aes192-cbc,aes128-cbc,3des-cbc",
-                  server_host_key_algs="+ssh-rsa", pubkey_signature_algs="+ssh-rsa",
+                  server_host_key_algs="+ssh-rsa,ssh-dss", pubkey_signature_algs="+ssh-rsa",
                   # Without this, a certificate file in ~/.ssh stops every connection.
                   x509_trusted_certs=None)
     if host.username:
         kwargs["username"] = host.username
     if host.password:
         kwargs["password"] = verifier.send_password
+        # A few devices offer both of these but accept only one. A refused password goes the
+        # other way on the next connection, as trying both now would count as two failed logins.
+        kinds = ["keyboard-interactive", "password"]
+        if plain_first:
+            kinds.reverse()
+        # Every default key offered first uses up one of the device's login attempts.
+        kinds.insert(0 if host.key_path or login in _KEY_LOGINS else 2, "publickey")
+        kwargs["preferred_auth"] = kinds
     if host.key_path:
         kwargs["client_keys"] = [str(Path(host.key_path).expanduser())]
-        # AsyncSSH offers every agent key before the chosen one, which can use up
-        # the device's login attempts. This matches none of them, and avoids
-        # waiting for the agent except on Windows, which finds it without a path.
-        kwargs["agent_path"], kwargs["agent_identities"] = None, [b""]
-    elif host.password and login not in _KEY_LOGINS:
-        # Every default key offered first uses up one of the device's login attempts.
-        kwargs["preferred_auth"] = "keyboard-interactive,password,publickey"
     loop = asyncio.get_running_loop()
     try:
         async with asyncio.timeout(None) as limit:
@@ -351,8 +436,16 @@ async def connect_ssh(host, known_hosts):
         if verifier.problem:
             raise verifier.problem from None
         raise
-    except asyncssh.PermissionDenied:
-        raise
+    except asyncssh.PermissionDenied as exc:
+        if verifier.password_sent:
+            _send_another_way(login, plain_first)
+        if len(verifier.still_offered) == 2:
+            reason = "Password refused. Check it, or reconnect to send it another way."
+        elif verifier.agent and verifier.agent.silent:
+            reason = "The SSH agent did not answer, so its keys were not tried."
+        else:
+            raise
+        raise asyncssh.PermissionDenied(reason) from exc
     except (asyncssh.DisconnectError, ConnectionError) as exc:
         # Some devices hang up on a failed login, or take too long to refuse it.
         # Retrying as if the link had dropped would keep sending the same
@@ -363,7 +456,9 @@ async def connect_ssh(host, known_hosts):
         reason = getattr(exc, "reason", "")
         if reason == _LOGIN_TIMED_OUT:
             reason = "The device did not answer the login in time."
-        elif reason in ("", _HUNG_UP):
+        elif verifier.password_sent:
+            _send_another_way(login, plain_first)
+        if reason in ("", _HUNG_UP):
             reason = "The device ended the login. Check the saved login details."
         raise LoginRefused(reason) from exc
 
@@ -372,6 +467,40 @@ def error_text(exc):
     """Some errors, including connection timeouts, carry no message of their own."""
     return str(exc) or ("The connection timed out." if isinstance(exc, TimeoutError) else
                         "The connection was closed." if isinstance(exc, EOFError) else type(exc).__name__)
+
+
+class _TelnetClient(telnetlib3.TelnetClient):
+    """Keep the device's last output when a reset ends the connection. telnetlib3 drops what it has not handled."""
+    lost, lost_at, heard, _ended = None, 0.0, 0.0, False
+
+    def data_received(self, data):
+        self.heard = time.monotonic()
+        super().data_received(data)
+
+    def connection_lost(self, exc):
+        if self._ended:
+            return
+        self._ended = True
+        if not exc:
+            super().connection_lost(None)
+            return
+        try:
+            # The system keeps output that arrived before a reset, but asyncio does not read it.
+            with self.writer.get_extra_info("socket").dup() as rest:
+                rest.setblocking(False)
+                if data := rest.recv(1 << 24):
+                    self.data_received(data)
+        except (AttributeError, OSError):
+            pass
+        self.lost, self.lost_at = exc, time.monotonic()
+        self._end()
+
+    def _end(self, _task=None):
+        handling = getattr(self, "_rx_task", None)  # telnetlib3's own task for output that has arrived.
+        if handling and not handling.done():
+            handling.add_done_callback(self._end)
+        else:
+            super().connection_lost(None)
 
 
 class _SerialWriter:
@@ -415,6 +544,10 @@ def _port_ready(port):
 _OUTPUT_BLOCK = 65536
 
 
+# How recently a device must have sent output, and the user typed, for a reset to be the end of the session.
+_PARTING_SECONDS = 2
+
+
 class SessionWorker(QThread):
     output = Signal(str)
     status = Signal(str)
@@ -433,6 +566,7 @@ class SessionWorker(QThread):
         self._restart_requested = False
         self._final_status = "Disconnected"
         self._cols, self._rows = 100, 30
+        self._typed = float("-inf")
         self.finished.connect(self._restart_after_finish)
 
     @property
@@ -557,11 +691,11 @@ class SessionWorker(QThread):
             reader = process.stdout
         elif protocol == "telnet":
             size = self._cols, self._rows
-            clients = []
+            clients, self._typed = [], float("-inf")
 
             def new_client(**settings):
                 # By default telnetlib3 can report the size of the terminal PiNT was started from.
-                clients.append(telnetlib3.TelnetClient(**settings))
+                clients.append(_TelnetClient(**settings))
                 return clients[0]
 
             try:
@@ -601,6 +735,12 @@ class SessionWorker(QThread):
                 break
             for start in range(0, len(data), _OUTPUT_BLOCK):
                 self.output.emit(data[start:start + _OUTPUT_BLOCK])
+        if protocol == "telnet" and clients[0].lost:
+            # A key that reaches a device as it closes the session resets the connection, as a
+            # lost link can. It is the end of the session if both were active until then.
+            idle = clients[0].lost_at - min(clients[0].heard, self._typed)
+            if idle > _PARTING_SECONDS or not isinstance(clients[0].lost, ConnectionError):
+                raise clients[0].lost
         if protocol == "ssh":
             try:
                 await asyncio.wait_for(process.wait_closed(), timeout=5)
@@ -687,6 +827,7 @@ class SessionWorker(QThread):
             return
         def write():
             if self._writer is writer and not self._stop.is_set():
+                self._typed = time.monotonic()
                 try:
                     writer.write(data)
                 except (OSError, RuntimeError):

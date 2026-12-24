@@ -1,8 +1,11 @@
 import asyncio
+import errno
+from multiprocessing.connection import Listener
 from pathlib import Path
 import socket
 import struct
 import sys
+import threading
 import time
 
 import asyncssh
@@ -296,6 +299,56 @@ async def ssh_worker(tmp_path, server_factory, **kwargs):
     return server, worker
 
 
+@pytest.fixture
+def silent_agent(tmp_path, monkeypatch):
+    """An SSH agent that accepts requests and never answers them, as a frozen one does."""
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    (tmp_path / ".ssh").mkdir()
+    if sys.platform == "win32":
+        address = rf"\\.\pipe\pint-{tmp_path.name}"
+        agent = Listener(address, "AF_PIPE")
+    else:
+        monkeypatch.chdir(tmp_path)  # A socket's full path can be too long for macOS.
+        address, agent = "agent", socket.socket(socket.AF_UNIX)
+        agent.bind(address)
+        agent.listen()
+    monkeypatch.setenv("SSH_AUTH_SOCK", address)
+    monkeypatch.setattr(transport._Agent, "_frozen", None)
+    yield agent
+    agent.close()
+
+
+def use_agent(monkeypatch, *keys, delay=0, on_request=lambda: None):
+    """Give AsyncSSH an SSH agent that lists these keys, and return the links made to it."""
+    links = []
+    class Agent:
+        def __init__(self, _path=""):
+            self.closed = False
+            links.append(self)
+        async def get_keys(self, _identities=None):
+            on_request()
+            await asyncio.sleep(delay)
+            return asyncssh.load_keypairs(list(keys))
+        async def bind_session(self, *_args):
+            on_request()  # AsyncSSH calls this from 2.25.
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_args):
+            self.close()
+        def close(self):
+            self.closed = True
+        async def wait_closed(self):
+            pass
+    async def connect_agent():
+        return Agent()
+    monkeypatch.setenv("SSH_AUTH_SOCK", "agent")
+    monkeypatch.setattr("asyncssh.connection.SSHAgentClient", Agent)
+    monkeypatch.setattr(asyncssh, "connect_agent", connect_agent)
+    monkeypatch.setattr(transport._Agent, "_frozen", None)
+    return links
+
+
 async def until(condition, timeout=8):
     async with asyncio.timeout(timeout):
         while not condition():
@@ -339,6 +392,7 @@ async def test_slow_login_is_given_time_and_never_resent(tmp_path, monkeypatch):
             await asyncio.sleep(seconds[0])
             return super().validate_password(username, password)
     monkeypatch.setattr(transport, "_ANSWER_SECONDS", 0.3)
+    monkeypatch.setattr(transport, "_PLAIN_LOGINS", set())
     server, worker = await ssh_worker(tmp_path, SlowServer)
     errors = []
     worker.error.connect(errors.append)
@@ -352,6 +406,7 @@ async def test_slow_login_is_given_time_and_never_resent(tmp_path, monkeypatch):
         await asyncio.wait_for(worker._run_sessions(), 5)
         assert attempts == ["correct"]
         assert errors == ["The device did not answer the login in time."]
+        assert not transport._PLAIN_LOGINS  # A slow answer is not a refusal.
     finally:
         server.close()
 
@@ -610,6 +665,26 @@ async def test_older_device_can_be_reached(tmp_path, kex, cipher, saved):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("others, shown", [([], "ssh-dss"), (["ssh-rsa"], "ssh-rsa")], ids=["only DSA", "DSA and RSA"])
+async def test_new_device_with_a_dsa_key_can_be_approved(tmp_path, others, shown):
+    keys = [asyncssh.generate_private_key(name) for name in ["ssh-dss", *others]]
+    server = await asyncssh.create_server(PasswordServer, "127.0.0.1", 0, server_host_keys=keys,
+                                          server_host_key_algs=["ssh-dss", *others])
+    host = Host(name="Older", address="127.0.0.1", port=server.get_port(), username="tester", password="correct")
+    known = tmp_path / "known_hosts"
+    try:
+        with pytest.raises(UnknownHostKey) as new:
+            await connect_ssh(host, known)
+        assert new.value.public_key.split()[0] == shown
+        trust_host_key(host, known, new.value.public_key)
+        connection = await connect_ssh(host, known)
+        connection.close()
+        await connection.wait_closed()
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
 async def test_older_types_are_only_a_last_choice(tmp_path, monkeypatch):
     chosen, get_kex = [], asyncssh.connection.get_kex
     monkeypatch.setattr("asyncssh.connection.get_kex", lambda conn, name: (chosen.append(name), get_kex(conn, name))[1])
@@ -645,19 +720,7 @@ async def test_rsa_key_login_uses_the_best_signature_a_device_takes(
     if source != "agent":
         key.write_private_key(tmp_path / ".ssh" / ("id_rsa" if source == "default" else "chosen"))
     else:
-        class Agent:
-            def __init__(self, _path=""):
-                pass
-            async def get_keys(self, _identities=None):
-                return asyncssh.load_keypairs([key])
-            async def bind_session(self, *_args):
-                pass
-            def close(self):
-                pass
-            async def wait_closed(self):
-                pass
-        monkeypatch.setenv("SSH_AUTH_SOCK", "agent")
-        monkeypatch.setattr("asyncssh.connection.SSHAgentClient", Agent)
+        use_agent(monkeypatch, key)
     tried = []
     choose = asyncssh.public_key.SSHKeyPair.set_sig_algorithm
     monkeypatch.setattr(asyncssh.public_key.SSHKeyPair, "set_sig_algorithm",
@@ -817,6 +880,162 @@ async def test_refused_password_is_sent_only_once_while_a_key_works(tmp_path, mo
         await server.wait_closed()
 
 
+class PasswordKindsServer(PasswordServer):
+    """A device can offer both kinds of password login and accept only one of them."""
+    offers, accepts, hangs_up, sent = "both", "", False, []
+    def password_auth_supported(self):
+        return self.offers != "interactive"
+    def kbdint_auth_supported(self):
+        return self.offers != "plain"
+    def get_kbdint_challenge(self, *_args):
+        return "", "", "en", [("Password: ", False)]
+    def validate_kbdint_response(self, username, responses):
+        return self.check("interactive", username, *responses)
+    def validate_password(self, username, password):
+        return self.check("plain", username, password)
+    def check(self, kind, username, password):
+        self.sent.append(kind)
+        accepted = self.accepts == kind and super().validate_password(username, password)
+        if self.hangs_up and not accepted:
+            raise asyncssh.ProtocolError("Too many authentication failures")
+        return accepted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offers, accepts, hangs_up, expected", [
+    # A refused password is sent once for each connection. The next one tries the other kind.
+    ("both", "interactive", False, [["interactive"], ["interactive"]]),
+    ("both", "plain", False, [["interactive", "refused"], ["plain"], ["plain"]]),
+    ("both", "plain", True, [["interactive", "refused"], ["plain"], ["plain"]]),
+    ("both", "neither", False, [["interactive", "refused"], ["plain", "refused"], ["interactive", "refused"]]),
+    ("plain", "neither", False, [["plain", "refused"], ["plain", "refused"]]),
+    ("interactive", "neither", False, [["interactive", "refused"], ["interactive", "refused"]]),
+], ids=["takes interactive", "takes plain", "takes plain or hangs up", "wrong password", "only plain", "only interactive"])
+@pytest.mark.parametrize("key", [False, True], ids=["password", "chosen key and password"])
+async def test_device_that_takes_one_kind_of_password_can_be_reached(
+        tmp_path, monkeypatch, key, offers, accepts, hangs_up, expected):
+    monkeypatch.setattr(transport, "_PLAIN_LOGINS", set())
+    for name, value in (("offers", offers), ("accepts", accepts), ("hangs_up", hangs_up)):
+        monkeypatch.setattr(PasswordKindsServer, name, value)
+    server, worker = await ssh_worker(tmp_path, PasswordKindsServer)
+    if key:
+        asyncssh.generate_private_key("ssh-ed25519").write_private_key(tmp_path / "chosen")
+        worker.host.key_path = str(tmp_path / "chosen")
+    seen = []
+    try:
+        for _ in expected:
+            monkeypatch.setattr(PasswordKindsServer, "sent", [])
+            try:
+                connection = await connect_ssh(worker.host, worker.known_hosts)
+                connection.close()
+                await connection.wait_closed()
+            except asyncssh.PermissionDenied as exc:
+                assert ("reconnect to send it another way" in str(exc)) == (offers == "both")
+                PasswordKindsServer.sent.append("refused")
+            except LoginRefused:
+                assert hangs_up
+                PasswordKindsServer.sent.append("refused")
+            seen.append(PasswordKindsServer.sent)
+        assert seen == expected
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_sessions_refused_together_all_send_the_password_another_way_next(tmp_path, monkeypatch):
+    monkeypatch.setattr(transport, "_PLAIN_LOGINS", set())
+    monkeypatch.setattr(PasswordKindsServer, "accepts", "plain")
+    monkeypatch.setattr(PasswordKindsServer, "sent", [])
+    server, worker = await ssh_worker(tmp_path, PasswordKindsServer)
+    try:
+        refused = await asyncio.gather(*(connect_ssh(worker.host, worker.known_hosts) for _ in range(2)),
+                                       return_exceptions=True)
+        assert [type(error) for error in refused] == [asyncssh.PermissionDenied] * 2
+        connection = await connect_ssh(worker.host, worker.known_hosts)
+        connection.close()
+        await connection.wait_closed()
+        assert PasswordKindsServer.sent == ["interactive", "interactive", "plain"]
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocks", [False, True], ids=["", "blocking"])
+@pytest.mark.parametrize("source", ["default", "chosen", "chosen but refused", "none"])
+async def test_silent_ssh_agent_does_not_stop_a_login(tmp_path, monkeypatch, silent_agent, source, blocks):
+    monkeypatch.setattr(transport, "_AGENT_SECONDS", 0.5)
+    answer = threading.Event()
+    if blocks:
+        # Asking an agent on Windows stops the whole thread, which nothing can interrupt.
+        async def request(*_args):
+            answer.wait(8)
+            raise ValueError
+        monkeypatch.setattr(asyncssh.agent.SSHAgentClient, "_make_request", request)
+    if source != "none":
+        asyncssh.generate_private_key("ssh-ed25519").write_private_key(
+            tmp_path / ".ssh" / ("id_ed25519" if source == "default" else "chosen"))
+    class Server(PasswordServer):
+        def public_key_auth_supported(self):
+            return True
+        def validate_public_key(self, _username, _key):
+            return bool(accepted)
+    accepted = [True] if source in ("default", "chosen") else []
+    server, worker = await ssh_worker(tmp_path, Server)
+    worker.host.password = ""
+    if source.startswith("chosen"):
+        worker.host.key_path = str(tmp_path / ".ssh" / "chosen")
+    async def login():
+        if accepted:
+            connection = await asyncio.wait_for(connect_ssh(worker.host, worker.known_hosts), 5)
+            connection.close()
+            await connection.wait_closed()
+        else:
+            with pytest.raises(asyncssh.PermissionDenied, match="SSH agent did not answer"):
+                await asyncio.wait_for(connect_ssh(worker.host, worker.known_hosts), 5)
+    try:
+        await login()
+        frozen = transport._Agent._frozen
+        assert (frozen is None) == (source == "chosen")  # The agent is not asked while a chosen key works.
+        if blocks and frozen:
+            # Nor is it asked again while that question is still waiting. The thread cannot keep the app open.
+            await login()
+            assert transport._Agent._frozen is frozen and frozen.daemon
+        if source == "none":
+            # An agent that answers again, such as once it is unlocked, is used by the next login.
+            answer.set()
+            if sys.platform == "win32":
+                silent_agent.close()
+            frozen.join(5)
+            assert not frozen.is_alive()
+            use_agent(monkeypatch, asyncssh.generate_private_key("ssh-ed25519"))
+            accepted.append(True)
+            await login()
+    finally:
+        answer.set()
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_sessions_opened_together_can_all_use_a_slow_agent(tmp_path, monkeypatch):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    use_agent(monkeypatch, key, delay=0.2)
+    class Server(PasswordServer):
+        def public_key_auth_supported(self):
+            return True
+        def validate_public_key(self, _username, offered):
+            return offered == key.convert_to_public()
+    server, worker = await ssh_worker(tmp_path, Server)
+    worker.host.password = ""
+    try:
+        for connection in await asyncio.gather(*(connect_ssh(worker.host, worker.known_hosts) for _ in range(3))):
+            connection.close()
+            await connection.wait_closed()
+    finally:
+        server.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("accepted, password, expected", [
     ("chosen", "", ["chosen"]),
@@ -826,27 +1045,8 @@ async def test_refused_password_is_sent_only_once_while_a_key_works(tmp_path, mo
 async def test_chosen_key_is_offered_before_the_agents_keys(tmp_path, monkeypatch, accepted, password, expected):
     chosen, other = (asyncssh.generate_private_key("ssh-ed25519") for _ in range(2))
     chosen.write_private_key(tmp_path / "chosen")
-    monkeypatch.setenv("SSH_AUTH_SOCK", "agent")
-    agents = []
-    class Agent:
-        def __init__(self, path=""):
-            self.path, self.closed = path, False
-            agents.append(self)
-        async def get_keys(self, identities=None):
-            if self.path:
-                await asyncio.sleep(30)  # An agent can wait for its owner to unlock it.
-            return [pair for pair in asyncssh.load_keypairs([other]) if not identities or pair.public_data in identities]
-        async def bind_session(self, *_args):
-            pass  # AsyncSSH calls this from 2.25.
-        def close(self):
-            self.closed = True
-        async def wait_closed(self):
-            pass
-    async def connect_agent():
-        return Agent()
-    monkeypatch.setattr("asyncssh.connection.SSHAgentClient", Agent)
-    monkeypatch.setattr(asyncssh, "connect_agent", connect_agent)
-    tried = []
+    asked, tried = [], []
+    agents = use_agent(monkeypatch, other, on_request=lambda: asked.append(list(tried)))
     class Server(PasswordServer):
         def public_key_auth_supported(self):
             return True
@@ -865,6 +1065,8 @@ async def test_chosen_key_is_offered_before_the_agents_keys(tmp_path, monkeypatc
         connection.close()
         await connection.wait_closed()
         assert tried == expected
+        # An agent can wait for its owner to unlock it, so it is not asked while the chosen key may work.
+        assert bool(asked) == (accepted == "agent") and all(already == ["chosen"] for already in asked)
         assert agents and all(agent.closed for agent in agents)
     finally:
         server.close()
@@ -979,3 +1181,91 @@ async def test_large_telnet_output_is_complete_and_sent_on_in_blocks(tmp_path):
     assert max(map(len, output)) <= 65536
     # Normally about 0.1 seconds. Small reads need more than 5.
     assert time.process_time() - started < 3
+
+
+def hanging_up_device(output, typed=b"exit\r", reset=False):
+    """A device in its own thread, which closes the connection as soon as it has read what was typed."""
+    listener, closed = socket.create_server(("127.0.0.1", 0)), threading.Event()
+    def run():
+        connection = listener.accept()[0]
+        listener.close()
+        connection.sendall(b"switch# ")
+        received = b""
+        while typed not in received:
+            data = connection.recv(1)
+            if not data:
+                return connection.close()
+            received += data
+        connection.sendall(output)
+        if reset:
+            linger = struct.pack("hh" if sys.platform == "win32" else "ii", 1, 0)
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+        connection.close()
+        closed.set()
+    threading.Thread(target=run, daemon=True).start()
+    return Host(name="Telnet", address="127.0.0.1", protocol="telnet", port=listener.getsockname()[1]), closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed, output", [
+    ("before", "logout\r\n"),
+    ("after", "logout\r\n"),
+    pytest.param("after", "Zürich ─ goodbye\r\n" * 6000, marks=pytest.mark.skipif(
+        sys.platform == "win32", reason="Windows discards output that is unread when a connection resets")),
+], ids=["before it closes", "after it closes", "after it closes, with more to read"])
+async def test_telnet_device_that_closes_as_you_type_ends_the_session(tmp_path, monkeypatch, typed, output):
+    host, closed = hanging_up_device(output.encode())
+    worker = SessionWorker(host, tmp_path / "known_hosts")
+    worker._loop = asyncio.get_running_loop()
+    received = []
+    worker.output.connect(received.append)
+    session = asyncio.create_task(worker._session())
+    try:
+        await until(lambda: "".join(received) == "switch# ")
+        if typed == "before":
+            worker.send("exit\r\r\r")  # The device never reads the last two.
+        else:
+            write = worker._writer.write
+            def write_and_wait(data):
+                write(data)
+                assert closed.wait(5)  # PiNT has not read the last output yet.
+                time.sleep(0.05)
+            monkeypatch.setattr(worker._writer, "write", write_and_wait)
+            for keys in ("exit\r", "\r", "\r", "\r"):
+                worker.send(keys)
+        assert await asyncio.wait_for(session, 10) == "Session ended"
+        assert "".join(received) == "switch# " + output
+    finally:
+        session.cancel()
+        if worker._connection:
+            worker._connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["quiet device", "nothing typed", "network"])
+async def test_telnet_link_that_fails_is_still_a_lost_connection(tmp_path, monkeypatch, cause):
+    monkeypatch.setattr(transport, "_PARTING_SECONDS", 0.3)
+    host, _closed = hanging_up_device(b"", typed=b"go", reset=True)
+    worker = SessionWorker(host, tmp_path / "known_hosts")
+    worker._loop = asyncio.get_running_loop()
+    worker._typed = time.monotonic() + 60  # On an earlier connection, which does not count.
+    received = []
+    worker.output.connect(received.append)
+    session = asyncio.create_task(worker._session())
+    try:
+        await until(lambda: received)
+        if cause == "quiet device":
+            await asyncio.sleep(0.5)  # Such as one that restarted, or a firewall that forgot the connection.
+            worker.send("go")
+        elif cause == "nothing typed":
+            worker._writer.write("go")  # Only PiNT's own replies were sent.
+        else:
+            worker.send("s")
+            await asyncio.sleep(0.05)
+            worker._writer.protocol.connection_lost(OSError(errno.ENETDOWN, "Network is down"))
+        with pytest.raises(OSError, match="down" if cause == "network" else None):
+            await asyncio.wait_for(session, 10)
+    finally:
+        session.cancel()
+        if worker._connection:
+            worker._connection.close()

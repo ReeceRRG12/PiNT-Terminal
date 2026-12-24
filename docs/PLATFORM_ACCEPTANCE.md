@@ -1,5 +1,19 @@
 # Platform acceptance
 
+## 0.7.4 connection fixes
+
+On 24 December 2026 the macOS Apple Silicon suite passed **581 tests and 58 subtests** with two Windows-only skips. The new tests cover both kinds of password login, SSH agents that never answer, DSA host keys, and Telnet devices that close while keys are being sent.
+
+- **SSH agents** · A real `ssh-agent` was paused while PiNT logged in to Apple's OpenSSH 10.6 server on loopback. A chosen key was not held up, a default key logged in after the wait, and the agent's own keys worked again once it resumed.
+- **Password logins and DSA** · Servers run by a different SSH library offered both kinds of password login and accepted one, the other or neither. PiNT sent a refused password once per connection and reached the device on the next one. A device with only a DSA host key could be approved, and one that also had a newer key did not use DSA.
+- **Telnet** · A device in another process was logged out of 300 times while keys were still being sent. Every session ended with its last output kept. In the same test, 0.7.3 reconnected after 268 of them.
+
+These checks were repeated with the code inside the Mac app.
+
+The Windows release workflow runs the suite on x64, repeats the native checks at 125% scaling and verifies the standalone EXE on all five demo pages. Its agent tests use a named pipe that never answers, not a real agent. See the [0.7.4 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.4) for the Windows and package results.
+
+No real switches, serial adapters or other network devices were tested. A network drop while typing was only simulated. The Mac app needs macOS 15.4 or later and has only been run on macOS 27.3. The macOS accessibility issue described under 0.7.0 remains.
+
 ## 0.7.3 older switches and AsyncSSH 2.25
 
 On 24 December 2026 the macOS Apple Silicon suite passed **551 tests and 58 subtests** with two Windows-only skips. The new tests cover each older key exchange and cipher, RSA signatures, saved host keys and names with capitals.
