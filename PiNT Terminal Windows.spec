@@ -38,7 +38,8 @@ a = Analysis(
     datas=[(str(Path(SPECPATH) / 'LICENSE'), '.'),
            (str(Path(SPECPATH) / 'third_party'), 'third_party'),
            (str(assets_path), 'pint_terminal/assets')],
-    hiddenimports=collect_submodules('pyte'),
+    # AsyncSSH loads its key and key exchange modules by name, so PyInstaller cannot see them.
+    hiddenimports=collect_submodules('pyte') + collect_submodules('asyncssh'),
     hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=[],
     noarchive=False, optimize=0,
 )

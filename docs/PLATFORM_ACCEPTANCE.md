@@ -2,7 +2,7 @@
 
 ## 0.7.3 older switches and AsyncSSH 2.25
 
-On 24 December 2026 the macOS Apple Silicon suite passed **549 tests and 58 subtests** with two Windows-only skips. The new tests cover each older key exchange and cipher, RSA signatures, saved host keys and names with capitals.
+On 24 December 2026 the macOS Apple Silicon suite passed **551 tests and 58 subtests** with two Windows-only skips. The new tests cover each older key exchange and cipher, RSA signatures, saved host keys and names with capitals.
 
 - **Older switches** · Apple's OpenSSH 10.6 server ran on loopback with temporary keys. Four servers each offered only one SHA-1 key exchange, `diffie-hellman-group1-sha1` or `diffie-hellman-group-exchange-sha1`, and one CBC cipher: AES-128, AES-192, AES-256 or 3DES. A key login, 3 MB of output and an SFTP download worked on each, with the data unchanged.
 - **Newer devices** · A server that offered old and new types was given ML-KEM and ChaCha20-Poly1305.

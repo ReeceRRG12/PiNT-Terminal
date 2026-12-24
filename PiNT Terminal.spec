@@ -8,6 +8,8 @@ assets_path = Path(SPECPATH) / 'pint_terminal' / 'assets'
 
 hiddenimports = []
 hiddenimports += collect_submodules('pyte')
+# AsyncSSH loads its key and key exchange modules by name, so PyInstaller cannot see them.
+hiddenimports += collect_submodules('asyncssh')
 
 
 a = Analysis(

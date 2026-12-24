@@ -429,6 +429,13 @@ def test_mac_app_states_the_oldest_macos_it_can_start_on():
     assert "'LSMinimumSystemVersion': '15.4'" in spec.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("name", ["PiNT Terminal.spec", "PiNT Terminal Windows.spec"])
+def test_packages_include_the_modules_asyncssh_loads_by_name(name):
+    # Without them the packaged app cannot start, although it still runs from source.
+    spec = Path(__file__).parents[1] / name
+    assert "collect_submodules('asyncssh')" in spec.read_text(encoding="utf-8")
+
+
 def test_ending_a_session_reads_no_recordings_while_another_page_is_open(pane, window, monkeypatch):
     pane.worker.output.emit("hello")
     reads, list_sessions = [], window.store.list_sessions
