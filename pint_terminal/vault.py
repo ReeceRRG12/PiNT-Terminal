@@ -157,6 +157,22 @@ class Workspace:
     def recordings_path(self) -> Path:
         return self.path.with_suffix(".sessions.sqlite")
 
+    def check_output_path(self, path: Path, description: str) -> None:
+        """Exports and downloads must never replace files in use by this workspace."""
+        database = self.recordings_path
+        protected = (self.path, database, Path(f"{database}-wal"), Path(f"{database}-shm"),
+                     Path(f"{database}-journal"))
+        target = path.resolve()
+        for item in protected:
+            if target == item.resolve():
+                raise VaultError(f"Choose a separate location for the {description}.")
+            try:
+                # A differently cased path can name the same file on macOS.
+                if target.samefile(item):
+                    raise VaultError(f"Choose a separate location for the {description}.")
+            except FileNotFoundError:
+                continue
+
     def open_recordings(self) -> RecordStore:
         """The previous owner may have saved the vault while we waited for SQLite's lock."""
         # Opening a new store creates it with our key. Check before that can happen too.
@@ -361,8 +377,7 @@ class Workspace:
         Damaged recordings are listed in ``left_out_recordings``.
         """
         destination = Path(destination)
-        if destination.resolve() in {self.path.resolve(), self.recordings_path.resolve()}:
-            raise VaultError("Choose a separate location for the portable bundle.")
+        self.check_output_path(destination, "portable bundle")
         vault = self._save_snapshot()
         self.left_out_recordings = []
         temporary: str | None = None

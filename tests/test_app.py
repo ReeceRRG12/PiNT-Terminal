@@ -889,6 +889,22 @@ def test_raw_export_never_leaves_half_a_transcript(window, ui_workspace, notices
     assert list(export.iterdir()) == ([target] if existing else [])
 
 
+def test_transcript_export_cannot_replace_the_open_workspace_file(window, ui_workspace, notices, monkeypatch):
+    session = window.store.start_session(ui_workspace.hosts[0])
+    window.store.append_output(session, "synthetic output")
+    window.show_page(2)
+    target = ui_workspace.path
+    original = target.read_bytes()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(target), ""))
+    try:
+        window.export_record()
+        assert target.read_bytes() == original
+        assert notices[-1][0] == "Export failed" and "separate location" in notices[-1][1]
+    finally:
+        if target.read_bytes() != original:
+            target.write_bytes(original)
+
+
 def test_failed_export_is_reported(window, notices, monkeypatch, tmp_path):
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(window.workspace.path), ""))
     window.export_workspace()

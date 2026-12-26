@@ -1348,6 +1348,7 @@ class MainWindow(QMainWindow):
         try:
             # A later page may be unreadable. Keep the previous export until the whole log is ready.
             target = Path(path)
+            self.workspace.check_output_path(target, "transcript")
             count = self.store.output_count(session_id)
             with tempfile.TemporaryDirectory(dir=target.parent, prefix=".pint-") as staging:
                 with tempfile.NamedTemporaryFile(dir=staging, mode="w", encoding="utf-8",

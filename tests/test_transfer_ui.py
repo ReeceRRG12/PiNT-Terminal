@@ -516,6 +516,27 @@ def test_batch_download_checks_names_collisions_and_retry(transfer_window, monke
     assert not warnings
 
 
+def test_download_cannot_replace_an_open_workspace_file(transfer_window, monkeypatch):
+    window, _app, local, _warnings = transfer_window
+    window.remote_host_id = window.transfer_hosts.currentData()
+    window.populate_file_table(window.remote_files, [dict(name="backup.cfg", is_dir=False)])
+    select_files(window.remote_files, "backup.cfg")
+    downloads = []
+
+    def transfer(_operation, done, _text):
+        downloads.append(True)
+        done(None)
+
+    monkeypatch.setattr(window, "run_transfer", transfer)
+    for path in (window.workspace.path, window.workspace.recordings_path,
+                 Path(f"{window.workspace.recordings_path}-wal")):
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(path), ""))
+        window.download_file()
+        assert not downloads
+        assert window.file_queue.entries[-1].state == "Skipped"
+        assert "separate location" in window.transfer_status.text()
+
+
 def test_vault_edits_only_reset_the_device_they_change(transfer_window, monkeypatch):
     window, _app, local, warnings = transfer_window
     # If this test fails, closing must not wait for an answer about the queue.

@@ -596,6 +596,13 @@ def test_import_rejects_symlink_and_size_limit(tmp_path, monkeypatch):
         Workspace.import_bundle(bundle, tmp_path / "imported.pint", "password")
 
 
+def test_bundle_export_cannot_use_an_open_workspace_file(workspace):
+    log = Path(f"{workspace.recordings_path}-wal")
+    with pytest.raises(VaultError, match="separate location"):
+        workspace.export_bundle(log)
+    assert not log.exists()
+
+
 def test_relative_workspace_path_can_be_exported(tmp_path, host, monkeypatch):
     monkeypatch.chdir(tmp_path)
     workspace = Workspace.create(Path("relative.pint"), "portable passphrase")

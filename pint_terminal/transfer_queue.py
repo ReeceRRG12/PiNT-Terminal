@@ -236,6 +236,11 @@ class TransferQueue(QWidget):
 
     def start_download(self, item):
         w = self.window
+        try:
+            w.workspace.check_output_path(item.local, "download")
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.finish("Skipped", str(exc))
+            return
         # Save As authorises replacement once. Always recheck on retry.
         approved, item.save_as = item.save_as, False
         if not approved and os.path.lexists(item.local):
