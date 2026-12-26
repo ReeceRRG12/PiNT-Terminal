@@ -1346,10 +1346,17 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
-                for offset in range(0, self.store.output_count(session_id), 100):
-                    stream.writelines(self.store.read_output(session_id, offset, 100))
+            # A later page may be unreadable. Keep the previous export until the whole log is ready.
+            target = Path(path)
+            count = self.store.output_count(session_id)
+            with tempfile.TemporaryDirectory(dir=target.parent, prefix=".pint-") as staging:
+                with tempfile.NamedTemporaryFile(dir=staging, mode="w", encoding="utf-8",
+                                                 newline="", delete=False) as stream:
+                    for offset in range(0, count, 100):
+                        stream.writelines(self.store.read_output(session_id, offset, min(count - offset, 100)))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(stream.name, target)
             self.statusBar().showMessage("Transcript exported as an unencrypted file.")
         except Exception as exc:
             QMessageBox.warning(self, "Export failed", str(exc))

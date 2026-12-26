@@ -154,7 +154,7 @@ PiNT checks each recording for unreadable data and gaps in the sequence of outpu
 
 Private key files are referenced by path and are not embedded in exports. Re-select them on another device or use its SSH agent. Trusted keys are encrypted in the workspace and are only held in memory while the app is open.
 
-Typed input is not recorded separately. Any text echoed by the remote device, including a password or secret which it prints, is part of the recording. Raw transcript exports are deliberately unencrypted. Telnet, FTP and TFTP do not encrypt network traffic.
+Typed input is not recorded separately. Any text echoed by the remote device, including a password or secret which it prints, is part of the recording. Raw transcript exports are deliberately unencrypted. PiNT writes each transcript in a private temporary folder beside the destination and replaces the destination only when the export succeeds. Telnet, FTP and TFTP do not encrypt network traffic.
 
 ## Current limits
 

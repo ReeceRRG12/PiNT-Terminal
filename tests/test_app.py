@@ -867,6 +867,28 @@ def test_one_damaged_recording_leaves_the_rest_usable(window, ui_workspace, noti
         assert [session["id"] for session in store.list_sessions()] == [sessions[2]]
 
 
+@pytest.mark.parametrize("existing", [True, False])
+def test_raw_export_never_leaves_half_a_transcript(window, ui_workspace, notices, monkeypatch, tmp_path, existing):
+    session = window.store.start_session(ui_workspace.hosts[0])
+    with window.store.transaction():
+        for index in range(102):
+            window.store.append_output(session, f"résultat {index}\r\n")
+        # The first page reads normally. The next one has a gap.
+        window.store._connection.execute("DELETE FROM outputs WHERE session_id=? AND position=100", (session,))
+    window.show_page(2)
+    export = tmp_path / "export"
+    export.mkdir()
+    target = export / "tracé.log"
+    if existing:
+        target.write_bytes(b"last good transcript")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(target), ""))
+    window.export_record()
+    assert notices[-1][0] == "Export failed" and "missing" in notices[-1][1]
+    if existing:
+        assert target.read_bytes() == b"last good transcript"
+    assert list(export.iterdir()) == ([target] if existing else [])
+
+
 def test_failed_export_is_reported(window, notices, monkeypatch, tmp_path):
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(window.workspace.path), ""))
     window.export_workspace()
