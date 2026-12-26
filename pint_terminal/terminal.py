@@ -211,7 +211,9 @@ class DiskScreen(pyte.Screen):
 
     def report_device_status(self, mode=0):
         if mode == 6:
-            self.write_process_input(f"\x1b[{self.cursor.y + 1 - self._origin()};{self.cursor.x + 1}R")
+            # pyte uses an extra column for pending wrap. The cursor is still on the last cell.
+            column = min(self.cursor.x + 1, self.columns)
+            self.write_process_input(f"\x1b[{self.cursor.y + 1 - self._origin()};{column}R")
         else:
             super().report_device_status(mode)
 

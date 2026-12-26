@@ -775,6 +775,14 @@ class TerminalTests(unittest.TestCase):
         self.assertFalse(self.widget.screen.alternate)
         self.assertEqual(self.screen_text(), "one\ntwo\nthree\nfour")
 
+    def test_position_reply_stays_on_the_last_column_until_text_wraps(self):
+        replies = []
+        self.widget.input_ready.connect(replies.append)
+        self.widget.screen.resize(lines=3, columns=5)
+        self.widget.feed("12345\x1b[6nX\x1b[6n\r\nabc界\x1b[6n")
+        self.assertEqual(replies, ["\x1b[1;5R", "\x1b[2;2R", "\x1b[3;5R"])
+        self.assertEqual(self.screen_text(), "12345\nX\nabc界")
+
     def test_origin_mode_without_a_scrolling_region(self):
         errors, replies = [], []
         self.widget.failed.connect(errors.append)
