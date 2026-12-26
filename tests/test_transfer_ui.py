@@ -537,6 +537,29 @@ def test_download_cannot_replace_an_open_workspace_file(transfer_window, monkeyp
         assert "separate location" in window.transfer_status.text()
 
 
+def test_retry_after_unavailable_download_location_asks_again(transfer_window, monkeypatch):
+    window, _app, local, _warnings = transfer_window
+    window.remote_host_id = window.transfer_hosts.currentData()
+    window.populate_file_table(window.remote_files, [dict(name="backup.cfg", is_dir=False)])
+    select_files(window.remote_files, "backup.cfg")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(local), ""))
+    questions, transfers = [], []
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: questions.append(True) or QMessageBox.No)
+    monkeypatch.setattr(window, "run_transfer", lambda _op, done, _text: transfers.append(True) or done(None))
+
+    def offline(*_):
+        raise OSError("Volume unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(window.workspace, "check_output_path", offline)
+        window.download_file()
+        assert window.file_queue.entries[0].state == "Skipped"
+    # The file could have changed before the volume became available again.
+    window.file_queue.table.selectRow(0)
+    window.file_queue.retry.click()
+    assert questions == [True] and not transfers
+
+
 def test_vault_edits_only_reset_the_device_they_change(transfer_window, monkeypatch):
     window, _app, local, warnings = transfer_window
     # If this test fails, closing must not wait for an answer about the queue.
