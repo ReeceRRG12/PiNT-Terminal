@@ -1,6 +1,8 @@
 """Offline checks against the PiNT GitHub Releases asset convention."""
 
 import json
+from pathlib import Path
+import tomllib
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +13,14 @@ from pint_terminal import __version__, releases
 MAC = "PiNT-Terminal-0.10.0-macOS-arm64.dmg"
 WINDOWS = "PiNT-Terminal-0.10.0-Windows-x64.exe"
 BASE = "https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.10.0/"
+
+
+def test_source_and_packaged_notices_use_the_application_version():
+    root = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert project["project"]["version"] == __version__
+    notices = (root / "third_party/README.md").read_text(encoding="utf-8")
+    assert f"PiNT Terminal {__version__} includes" in notices
 
 
 @pytest.fixture

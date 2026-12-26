@@ -2,6 +2,8 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
+**Source version 0.7.6** is in testing. It protects open workspaces and existing transcript exports, rechecks import destinations and handles short or cancelled downloads. It also corrects terminal cursor replies, character repeats and wide text edits. The downloads below remain at 0.7.5.
+
 **Version 0.7.5** protects newer workspace edits from an older window, checks recordings for missing rows during export and import, and applies the 20-second SSH agent timeout to the actual login requests.
 
 **Version 0.7.4** fixes logins to devices that accept only one kind of password login or have only a DSA host key, logins held up by an SSH agent that does not answer, and Telnet sessions that reconnected after you logged out. Version 0.7.3 added older switches that offer only `diffie-hellman-group1-sha1`, `diffie-hellman-group-exchange-sha1` or CBC ciphers.
@@ -174,7 +176,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.7.5 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.7.6 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.
