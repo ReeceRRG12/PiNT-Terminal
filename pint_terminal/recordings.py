@@ -409,16 +409,23 @@ class RecordStore:
         return isinstance(value, dict) and _FIELDS[table] <= value.keys() and value.get("id", session_id) == session_id
 
     def damaged_sessions(self) -> set[str]:
-        """Authenticate everything without loading the history into memory."""
+        """Check row order and authenticate each recording without loading its history into memory."""
         with self._operation() as connection:
             if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok" or connection.execute("PRAGMA foreign_key_check").fetchone():
                 raise RecordingError("The recordings database is damaged.")
             damaged = {session_id for session_id, payload in connection.execute("SELECT id, payload FROM sessions")
                        if not self._readable("sessions", session_id, None, payload)}
             for table in ("outputs", "events", "lines"):
-                for session_id, position, payload in connection.execute(f"SELECT session_id, position, payload FROM {table}"):
-                    if session_id not in damaged and not self._readable(table, session_id, position, payload):
-                        damaged.add(session_id)
+                # The primary key gives the same order as _read. Even when every
+                # surviving row is readable, its position can reveal a missing one.
+                rows = connection.execute(f"SELECT session_id, position, payload FROM {table} ORDER BY session_id, position")
+                for session_id, entries in groupby(rows, key=itemgetter(0)):
+                    if session_id in damaged:
+                        continue
+                    for expected, (_, position, payload) in enumerate(entries):
+                        if position != expected or not self._readable(table, session_id, position, payload):
+                            damaged.add(session_id)
+                            break
         return damaged
 
     def verify(self) -> None:

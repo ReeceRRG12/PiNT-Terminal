@@ -1016,6 +1016,151 @@ async def test_silent_ssh_agent_does_not_stop_a_login(tmp_path, monkeypatch, sil
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("slow", ["bind", "list", "sign", "combined"])
+async def test_real_agent_requests_share_one_deadline_even_if_probe_would_answer(monkeypatch, slow):
+    # A responsive probe says nothing about the second link, or later requests.
+    use_agent(monkeypatch)
+    monkeypatch.setattr(transport, "_AGENT_SECONDS", 0.3)
+    release = threading.Event()
+    calls = []
+    key = asyncssh.generate_private_key("ssh-ed25519")
+
+    class Agent:
+        async def request(self, name):
+            calls.append((name, threading.get_ident()))
+            if name == slow:
+                release.wait(1.5)  # A synchronous read on Windows blocks its entire thread.
+            elif slow == "combined":
+                await asyncio.sleep(0.19)
+
+        async def bind_session(self, *args):
+            await self.request("bind")
+
+        async def get_keys(self, identities):
+            await self.request("list")
+            return [asyncssh.agent.SSHAgentKeyPair(self, key.algorithm, key.public_data, b"test")]
+
+        async def sign(self, *args):
+            await self.request("sign")
+            return b"late reply"
+
+        def close(self):
+            calls.append(("close", threading.get_ident()))
+
+        async def wait_closed(self):
+            pass
+
+    agent = transport._Agent(Agent(), wanted=True)
+    started = time.monotonic()
+    try:
+        with pytest.raises(ValueError, match="agent did not answer"):
+            await agent.bind_session(b"host", b"session", b"signature")
+            pair, = await agent.get_keys()
+            await pair.sign_async(b"test")
+        agent.close()
+        await agent.wait_closed()
+        assert time.monotonic() - started < 1.2
+        assert agent.silent
+        with pytest.raises(ValueError):
+            await agent.get_keys()
+    finally:
+        release.set()
+        agent.close()
+    await until(lambda: calls[-1][0] == "close", timeout=2)
+    expected = {"bind": ["bind"], "list": ["bind", "list"], "combined": ["bind", "list"],
+                "sign": ["bind", "list", "sign"]}
+    assert [name for name, _ in calls] == expected[slow] + ["close"]
+    assert len({thread for _, thread in calls}) == 1 and calls[0][1] != threading.get_ident()
+
+
+@pytest.mark.asyncio
+async def test_agent_stalling_at_signature_falls_back_to_default_key(tmp_path, monkeypatch):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("SSH_AUTH_SOCK", "test-agent")
+    monkeypatch.setattr(transport._Agent, "_frozen", None)
+    monkeypatch.setattr(transport, "_AGENT_SECONDS", 0.4)
+    folder = tmp_path / ".ssh"
+    folder.mkdir()
+    default, offered = (asyncssh.generate_private_key("ssh-ed25519") for _ in range(2))
+    default.write_private_key(folder / "id_ed25519")
+    asked, release = threading.Event(), threading.Event()
+
+    class Agent(asyncssh.agent.SSHAgentClient):
+        async def bind_session(self, *args):
+            raise ValueError("Unsupported extension")
+
+        async def get_keys(self, identities=None):
+            return [asyncssh.agent.SSHAgentKeyPair(self, offered.algorithm, offered.public_data, b"test")]
+
+        async def sign(self, *args):
+            asked.set()
+            release.wait(5)
+            raise ValueError("Agent is locked")
+
+    class Server(PasswordServer):
+        def public_key_auth_supported(self):
+            return True
+
+        def validate_public_key(self, username, key):
+            return key in (offered.convert_to_public(), default.convert_to_public())
+
+    monkeypatch.setattr("asyncssh.connection.SSHAgentClient", Agent)
+    server, worker = await ssh_worker(tmp_path, Server)
+    worker.host.password = ""
+    try:
+        async with asyncio.timeout(3):
+            connection = await connect_ssh(worker.host, worker.known_hosts)
+            connection.close()
+            await connection.wait_closed()
+        assert asked.is_set()
+    finally:
+        release.set()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_agent_request_cannot_leave_a_blocked_worker_per_reconnect(monkeypatch):
+    monkeypatch.setattr(transport._Agent, "_frozen", None)
+    started, release, closed = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    class Agent:
+        async def get_keys(self, identities):
+            calls.append(threading.get_ident())
+            started.set()
+            release.wait(3)
+            return []
+
+        def close(self):
+            closed.set()
+
+        async def wait_closed(self):
+            pass
+
+    first = transport._Agent(Agent(), wanted=True)
+    second = transport._Agent(Agent(), wanted=True)
+    try:
+        job = asyncio.create_task(first.get_keys())
+        await until(started.is_set, timeout=2)
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        # AsyncSSH can await shutdown before its scheduled close callback runs.
+        await first.wait_closed()
+        first.close()
+        with pytest.raises(ValueError, match="agent did not answer"):
+            await asyncio.wait_for(second.get_keys(), 0.8)
+        assert len(calls) == 1
+    finally:
+        release.set()
+        first.close()
+        second.close()
+    await until(closed.is_set, timeout=2)
+
+
+@pytest.mark.asyncio
 async def test_sessions_opened_together_can_all_use_a_slow_agent(tmp_path, monkeypatch):
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(tmp_path))

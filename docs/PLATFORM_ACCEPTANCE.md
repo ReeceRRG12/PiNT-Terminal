@@ -1,5 +1,15 @@
 # Platform acceptance
 
+## 0.7.5 workspace, recording and SSH checks
+
+On 26 December 2026 the Apple Silicon Mac suite passed **600 tests and 58 subtests** with two Windows-only skips. Tests used synthetic workspaces and local services.
+
+- **Workspace** · In a two-copy handover, the second copy refused a stale vault after waiting for the recordings lock. The new device survived reopening. Tests also covered a reused folder, a replacement during save or export, and recovering a deleted vault beside its own recordings.
+- **Recordings** · Missing first and middle rows were detected for output, events and scrollback. Export named the affected sessions, retained the originals and kept healthy sessions readable. Import rejected incomplete bundles.
+- **SSH** · A paused local OpenSSH agent gave way to the default key after 20.0 seconds. A simulated agent bound immediately, then delayed its key list for 20.25 seconds. PiNT stopped waiting at 20.0 seconds. Tests also covered a blocked signature, cancellation and concurrent sessions. Local OpenSSH and SFTP checks passed with current and older settings.
+
+See the [0.7.5 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.5) for the Windows and package results. Testing on a physical switch, a real Windows SSH agent and macOS 15.4 remains outstanding.
+
 ## 0.7.4 connection fixes
 
 On 24 December 2026 the macOS Apple Silicon suite passed **581 tests and 58 subtests** with two Windows-only skips. The new tests cover both kinds of password login, SSH agents that never answer, DSA host keys, and Telnet devices that close while keys are being sent.

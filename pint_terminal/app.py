@@ -29,7 +29,7 @@ from . import __version__
 from .models import SERIAL_FLOW_CONTROL, Group, Host, one_line
 from .dialogs import GroupDialog, HostDialog, SerialQuickConnectDialog
 from .vault import Workspace
-from .recordings import RecordingError, RecordStore
+from .recordings import RecordingError
 from .recording_view import RecordingView
 from .terminal import TerminalWidget
 from .transport import ChangedHostKey, LoginRefused, SessionWorker, TrustedKeys, error_text, replace_host_key, trust_host_key
@@ -470,7 +470,7 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self.update_notice = None
         self.reduce_motion = reduced_motion(settings)
-        self.store = RecordStore(workspace.recordings_path, workspace.key)
+        self.store = workspace.open_recordings()
         self.known_hosts = TrustedKeys(workspace.settings.get("known_hosts", ""))
         self.jobs = []
         self.sessions = []
@@ -1891,8 +1891,8 @@ class MainWindow(QMainWindow):
         prompt.setTextFormat(Qt.PlainText)
         prompt.setText(problem)
         prompt.setInformativeText(
-            "Your devices and settings were saved each time you changed them, so closing now loses only the window size "
-            "and page. If you cannot get the original file back, save a copy of them first. The copy has no recordings.")
+            "Close anyway leaves the file on disk untouched. To keep the devices and settings from this "
+            "window, save a separate copy first. The copy has no recordings.")
         copy_button = prompt.addButton("Save a copy…", QMessageBox.AcceptRole)
         close_button = prompt.addButton("Close anyway", QMessageBox.DestructiveRole)
         cancel_button = prompt.addButton(QMessageBox.Cancel)

@@ -6,6 +6,7 @@ import base64
 import binascii
 from contextlib import nullcontext
 from dataclasses import replace
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import sqlite3
 import stat
 import tempfile
 import threading
-from typing import Any
+from typing import Any, Callable
 import zipfile
 
 from cryptography.exceptions import InvalidTag
@@ -69,7 +70,7 @@ def _derive(password: str, salt: bytes) -> bytes:
     return Scrypt(salt=salt, length=32, n=_KDF["n"], r=_KDF["r"], p=_KDF["p"]).derive(encoded)
 
 
-def _atomic_write(path: Path, payload: bytes) -> None:
+def _atomic_write(path: Path, payload: bytes, check_destination: Callable[[], None]) -> None:
     temporary: str | None = None
     try:
         fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -78,6 +79,7 @@ def _atomic_write(path: Path, payload: bytes) -> None:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
+        check_destination()
         os.replace(temporary, path)
         temporary = None
     except OSError as exc:
@@ -111,6 +113,8 @@ class Workspace:
         self.migration_backup_path: Path | None = None
         self.left_out_recordings: list[dict[str, Any]] = []
         self._legacy_workspace_bytes: bytes | None = None
+        self._revision: bytes | None = None
+        self._recordings_file: os.stat_result | None = None
         self._salt = salt
         self._lock = threading.RLock()
         self._validate_groups(allow_new=groups is None)
@@ -152,6 +156,44 @@ class Workspace:
     @property
     def recordings_path(self) -> Path:
         return self.path.with_suffix(".sessions.sqlite")
+
+    def open_recordings(self) -> RecordStore:
+        """The previous owner may have saved the vault while we waited for SQLite's lock."""
+        # Opening a new store creates it with our key. Check before that can happen too.
+        self._check_revision()
+        store = RecordStore(self.recordings_path, self.key)
+        try:
+            self._check_revision()
+            self._recordings_file = self.recordings_path.stat()
+        except Exception:
+            store.close()
+            raise
+        return store
+
+    def _check_revision(self, *, saving: bool = False) -> None:
+        if self._revision is None:
+            if _taken(self.path):
+                raise VaultError("A workspace or recordings file already exists at this location.")
+            return
+        try:
+            with self.path.open("rb") as stream:
+                if sha256(stream.read(MAX_WORKSPACE_BYTES + 1)).digest() == self._revision:
+                    return
+        except FileNotFoundError:
+            # Restore a deleted vault only beside its own recordings. A reused
+            # folder can contain a different database with exactly the same name.
+            if saving and self.recordings_path.exists():
+                if self._recordings_file is not None:
+                    if os.path.samestat(self._recordings_file, self.recordings_path.stat()):
+                        return
+                else:
+                    try:
+                        with RecordStore(self.recordings_path, self.key, existing_only=True):
+                            return
+                    except RecordingError:
+                        pass
+        raise VaultError("The workspace file has changed or been moved. Close this copy and reopen "
+                         "the current workspace before making changes.")
 
     @classmethod
     def create(cls, path: str | Path, password: str) -> Workspace:
@@ -219,6 +261,7 @@ class Workspace:
                     raise VaultError("The encrypted workspace groups are invalid.")
                 groups = [Group.from_dict(group) for group in group_data]
             workspace = cls(path, key, salt, hosts, settings, groups)
+            workspace._revision = sha256(raw).digest()
             if payload["version"] == 1:
                 workspace._legacy_workspace_bytes = raw
             return workspace
@@ -228,6 +271,10 @@ class Workspace:
             raise VaultError("The workspace content is invalid.") from exc
 
     def save(self, *, new: bool = False) -> None:
+        self._save_snapshot(new=new)
+
+    def _save_snapshot(self, *, new: bool = False) -> bytes:
+        """Return the encrypted bytes we saved so a later export never rereads a replaced vault."""
         with self._lock:
             # Without its own file, the recordings beside it could never be opened again, so replace it.
             # If both have gone, they were moved, and a new file would split the workspace.
@@ -257,8 +304,10 @@ class Workspace:
             if len(encoded) > MAX_WORKSPACE_BYTES:
                 raise VaultError("The workspace exceeds the supported size.")
             self._backup_legacy_workspace()
-            _atomic_write(self.path, encoded)
+            _atomic_write(self.path, encoded, lambda: self._check_revision(saving=True))
+            self._revision = sha256(encoded).digest()
             self._legacy_workspace_bytes = None
+            return encoded
 
     def save_copy(self, path: str | Path) -> None:
         """Save the devices and settings elsewhere. The recordings are not included."""
@@ -314,7 +363,7 @@ class Workspace:
         destination = Path(destination)
         if destination.resolve() in {self.path.resolve(), self.recordings_path.resolve()}:
             raise VaultError("Choose a separate location for the portable bundle.")
-        self.save()
+        vault = self._save_snapshot()
         self.left_out_recordings = []
         temporary: str | None = None
         try:
@@ -330,7 +379,7 @@ class Workspace:
                 os.close(fd)
                 os.chmod(temporary, 0o600)
                 with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED) as archive:
-                    archive.write(self.path, "workspace.pint")
+                    archive.writestr("workspace.pint", vault)
                     if snapshot.exists():
                         archive.write(snapshot, "sessions.sqlite")
                 # Windows requires write access when flushing a file handle.

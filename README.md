@@ -2,14 +2,16 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
+**Version 0.7.5** protects newer workspace edits from an older window, checks recordings for missing rows during export and import, and applies the 20-second SSH agent timeout to the actual login requests.
+
 **Version 0.7.4** fixes logins to devices that accept only one kind of password login or have only a DSA host key, logins held up by an SSH agent that does not answer, and Telnet sessions that reconnected after you logged out. Version 0.7.3 added older switches that offer only `diffie-hellman-group1-sha1`, `diffie-hellman-group-exchange-sha1` or CBC ciphers.
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.7.4](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.4).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.7.5](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.5).
 
-- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.7.4-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.4/PiNT-Terminal-0.7.4-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows x64** · Download and run [PiNT-Terminal-0.7.4-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.4/PiNT-Terminal-0.7.4-Windows-x64.exe). This standalone executable includes Python and its runtime.
+- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.7.5-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.5/PiNT-Terminal-0.7.5-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows x64** · Download and run [PiNT-Terminal-0.7.5-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.5/PiNT-Terminal-0.7.5-Windows-x64.exe). This standalone executable includes Python and its runtime.
 
 The Windows executable is unsigned. The Mac app uses an ad hoc signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
@@ -103,7 +105,7 @@ Search is literal and case-insensitive. PiNT reads encrypted recordings in batch
 - Encrypted output recordings which remain readable after disconnecting or restarting the application. Raw transcripts can be exported explicitly.
 - Select all and Find in terminal sessions and recordings, using Cmd+A/Cmd+F on macOS or Ctrl+A/Ctrl+F on Windows. Search covers terminal scrollback or the complete selected recording, with Previous/Next and wrapping navigation.
 - SSH keepalives, cancellable reconnect backoff and manual reconnect. Automatic reconnect stops when the login fails, the device does not open a terminal or it ends the session, so a saved password is not sent again and again. Input is never queued for replay across connections.
-- SSH password, unencrypted private-key file and SSH-agent authentication. A key chosen for a device is tried first, then its saved password or, if it has none, the keys in your SSH agent. With no chosen key, a saved password is tried before any keys. If a device refuses that password but accepts a key, PiNT tries keys first for it until you close the app. A refused password is sent only once per connection. If the device offers a second kind of password login, PiNT tries that when you reconnect. An SSH agent that does not answer within 20 seconds is skipped. PiNT uses only the settings saved for each device and does not read `~/.ssh/config`. For older devices, it also accepts DSA host keys, SHA-1 signatures, `diffie-hellman-group1-sha1`, `diffie-hellman-group-exchange-sha1` and CBC ciphers, but only as a last choice. Unknown keys require fingerprint approval. Changed keys show the saved and new fingerprints and require explicit approval before replacement; revoked keys remain blocked.
+- SSH password, unencrypted private-key file and SSH-agent authentication. A key chosen for a device is tried first, then its saved password or, if it has none, the keys in your SSH agent. With no chosen key, a saved password is tried before any keys. If a device refuses that password but accepts a key, PiNT tries keys first for it until you close the app. A refused password is sent only once per connection. If the device offers a second kind of password login, PiNT tries that when you reconnect. PiNT waits up to 20 seconds in total for the SSH agent to bind the session, list its keys and sign the login. If the agent times out, PiNT continues with any remaining login options. PiNT uses only the settings saved for each device and does not read `~/.ssh/config`. For older devices, it also accepts DSA host keys, SHA-1 signatures, `diffie-hellman-group1-sha1`, `diffie-hellman-group-exchange-sha1` and CBC ciphers, but only as a last choice. Unknown keys require fingerprint approval. Changed keys show the saved and new fingerprints and require explicit approval before replacement. Revoked keys remain blocked.
 - Show/Hide password controls in group and custom-device settings. Passwords start masked and remain encrypted in the workspace.
 - Dual-pane local/remote browsing, queued uploads and downloads, new remote folders, progress and cancellation. Click the Modified column to sort by date in either direction. Downloads use a temporary file and replace the destination only after success. A file that is still growing, such as a live log, is saved over SFTP up to the size it had when the download started.
 - A manually started, read-only TFTP host serving a selected folder. Defaults to localhost on UDP 1069. Files outside the root and symbolic links are rejected.
@@ -144,7 +146,11 @@ A workspace has two adjacent files:
 
 Workspace saves use atomic replacement. Recording writes use SQLite WAL and full synchronous commits, batched per received rendering chunk. Raw output is persisted in the transport thread before GUI rendering. Recording failures stop the session. Keep both files in place while the workspace is open. If the recordings file is moved, renamed or deleted, sessions stop so that no output goes unrecorded. The recordings file is locked while a workspace is open, so a second copy of PiNT on the same computer cannot open that workspace.
 
-There is no cloud service or passphrase recovery. Back up exported bundles and keep the passphrase separately. Bundle imports are currently limited to 8 GiB of recordings and 16 MiB of workspace data; live history has no corresponding limit. Large archives are exported/imported synchronously. An export checks every recording first. Damaged recordings are left out and named, and stay in the workspace.
+If the vault changes while PiNT waits for the lock, open it again to load the latest changes. PiNT also checks the vault before saving. If a different version has taken its place, **Save a copy** lets you keep the devices and settings from the open window separately. That copy has no recordings.
+
+There is no cloud service or passphrase recovery. Back up exported bundles and keep the passphrase separately. Bundle imports are limited to 8 GiB of recordings and 16 MiB of workspace data. Live history has no corresponding limit. Large archives are exported and imported synchronously.
+
+PiNT checks each recording for unreadable data and gaps in the sequence of output, events and scrollback rows. Export lists affected recordings and leaves them in the original workspace. Import refuses a bundle with these gaps. A missing final row alone leaves no gap to detect because the format stores no final row count.
 
 Private key files are referenced by path and are not embedded in exports. Re-select them on another device or use its SSH agent. Trusted keys are encrypted in the workspace and are only held in memory while the app is open.
 
@@ -168,7 +174,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.7.4 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.7.5 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import codecs
-from contextlib import closing
+from concurrent.futures import Future
+from contextlib import closing, suppress
+from functools import partial
 from ipaddress import ip_address
 import os
 import select
@@ -217,68 +219,109 @@ def replace_host_key(host, path: Path, change: ChangedHostKey):
                                                  change.address, change.port, key))
 
 
-# How long an SSH agent has to list its keys. Its owner may have to unlock it first.
+# Total time spent waiting on the agent for one login, including any unlock prompt.
 _AGENT_SECONDS = 20
 
 
 class _Agent:
-    """AsyncSSH's link to the SSH agent. It is left alone until wanted, and if the agent does not answer."""
-    _frozen = None  # The last check that got no answer. On Windows it lasts until the agent answers.
+    """Keep one agent connection on its own thread. Windows agent calls can block that thread."""
+    _frozen = None  # Avoid starting more threads while a timed-out system call is still blocked.
 
     def __init__(self, agent, *, wanted):
-        self._agent, self.wanted, self.silent = agent, wanted, None
+        self._agent, self.wanted, self.silent = agent, wanted, False
+        self._remaining = _AGENT_SECONDS
+        self._binding = None
+        self._thread = None
+        self._ready, self._done = Future(), Future()
+        self._stop = asyncio.Event()
+        self._closing = False
+        # AsyncSSH's key pairs call sign() on the original client, even after a key is copied.
+        if hasattr(agent, "sign"):
+            agent.sign = partial(self._request, agent.sign)
 
-    async def _check(self):
-        if not self.wanted:
+    def _run(self):
+        # Pageant's shared memory belongs to the thread that opened it. Keep all
+        # operations, including closing the pipe or socket, on this same loop.
+        try:
+            with asyncio.Runner() as runner:
+                self._ready.set_result(runner.get_loop())
+                runner.run(self._stop.wait())
+                self._agent.close()
+                runner.run(self._agent.wait_closed())
+        except OSError:
+            # The socket may have disappeared during shutdown.
+            pass
+        finally:
+            if not self._ready.done():
+                self._ready.set_result(None)
+            self._done.set_result(None)
+
+    async def _request(self, method, *args):
+        if not self.wanted or self._closing:
             raise ValueError("The SSH agent is not in use.")
-        if self.silent is None:
-            self.silent = not await self._answers()
+        if not self._thread and _Agent._frozen and _Agent._frozen.is_alive():
+            self.silent = True
         if self.silent:
             raise ValueError("The SSH agent did not answer.")
-
-    async def _answers(self):
-        """AsyncSSH has no time limit and, on Windows, stops its whole thread. Ask from another one first."""
-        if _Agent._frozen and _Agent._frozen.is_alive():
-            return False
-        loop, answered = asyncio.get_running_loop(), asyncio.Event()
-
-        async def list_keys():
-            async with asyncio.timeout(_AGENT_SECONDS), await asyncssh.connect_agent() as agent:
-                await agent.get_keys()
-
-        def ask():
-            try:
-                asyncio.run(list_keys())
-            except TimeoutError:
-                return
-            except Exception:
-                pass  # There is no agent, or it has a fault that AsyncSSH will find too.
-            try:
-                loop.call_soon_threadsafe(answered.set)
-            except RuntimeError:
-                pass  # The session has ended.
-
-        thread = threading.Thread(target=ask, daemon=True)  # So that it cannot keep the app open.
-        thread.start()
+        if not self._thread:
+            self._thread = threading.Thread(target=self._run, name="pint-ssh-agent", daemon=True)
+            self._thread.start()
+        started = time.monotonic()
         try:
-            await asyncio.wait_for(answered.wait(), _AGENT_SECONDS)
+            async with asyncio.timeout(self._remaining):
+                loop = await asyncio.shield(asyncio.wrap_future(self._ready))
+                if not loop or self._closing:
+                    raise ValueError("The SSH agent is unavailable.")
+                request = asyncio.run_coroutine_threadsafe(method(*args), loop)
+                return await asyncio.wrap_future(request)
+        except asyncio.CancelledError:
+            # A disconnect can cancel the login before AsyncSSH calls close().
+            _Agent._frozen = self._thread
+            self.close()
+            raise
         except TimeoutError:
-            _Agent._frozen = thread
-        return answered.is_set()
+            self.silent = True
+            _Agent._frozen = self._thread
+            self.close()
+            raise ValueError("The SSH agent did not answer.") from None
+        finally:
+            self._remaining -= time.monotonic() - started
 
     async def bind_session(self, *args):
-        await self._check()
-        await self._agent.bind_session(*args)
+        if self.wanted:
+            await self._request(self._agent.bind_session, *args)
+        else:
+            # Keep the binding for fallback without delaying a chosen key.
+            self._binding = args
 
     async def get_keys(self, identities=None):
-        await self._check()
-        return await self._agent.get_keys(identities)
+        if self.wanted and self._binding:
+            args, self._binding = self._binding, None
+            with suppress(ValueError):  # Like AsyncSSH, allow agents without the bind extension.
+                await self.bind_session(*args)
+        return await self._request(self._agent.get_keys, identities)
 
     def close(self):
-        self._agent.close()
+        if self._closing:
+            return
+        self._closing = True
+        if self._thread:
+            def stop(ready):
+                if loop := ready.result():
+                    loop.call_soon_threadsafe(self._stop.set)
+            self._ready.add_done_callback(stop)
+        else:
+            self._agent.close()
 
     async def wait_closed(self):
-        await self._agent.wait_closed()
+        if not self._thread:
+            await self._agent.wait_closed()
+        elif self._closing and not self.silent:
+            # Cancelling a login can leave a synchronous Windows request in flight.
+            try:
+                await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(self._done)), 0.5)
+            except TimeoutError:
+                _Agent._frozen = self._thread
 
 
 class _HostKeyClient(asyncssh.SSHClient):
@@ -442,7 +485,7 @@ async def connect_ssh(host, known_hosts):
         if len(verifier.still_offered) == 2:
             reason = "Password refused. Check it, or reconnect to send it another way."
         elif verifier.agent and verifier.agent.silent:
-            reason = "The SSH agent did not answer, so its keys were not tried."
+            reason = "The SSH agent did not answer in time to complete the login."
         else:
             raise
         raise asyncssh.PermissionDenied(reason) from exc

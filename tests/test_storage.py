@@ -371,6 +371,92 @@ def test_saving_does_not_recreate_a_folder_that_has_moved(tmp_path, host, legacy
     assert Workspace.open(folder / "devices.pint", "a long test workspace passphrase").hosts == [host]
 
 
+def test_stale_unlock_cannot_create_a_database_beside_a_different_vault(workspace, tmp_path):
+    replacement = Workspace.create(tmp_path / "new.pint", "replacement passphrase")
+    replacement.path.replace(workspace.path)
+    with pytest.raises(VaultError, match="changed"):
+        workspace.open_recordings()
+    assert not workspace.recordings_path.exists()
+    current = Workspace.open(workspace.path, "replacement passphrase")
+    with current.open_recordings():
+        pass
+
+
+def test_vault_replaced_during_export_cannot_be_mixed_with_old_recordings(workspace, tmp_path, host, monkeypatch):
+    replacement = Workspace.create(tmp_path / "replacement.pint", "replacement passphrase")
+    with workspace.open_recordings() as store:
+        session = store.start_session(host)
+        store.append_output(session, "original recording")
+        copy = store.copy_to
+
+        def replace_during_copy(path):
+            replacement.path.replace(workspace.path)
+            return copy(path)
+
+        monkeypatch.setattr(store, "copy_to", replace_during_copy)
+        bundle = workspace.export_bundle(tmp_path / "copy.pintbundle", store)
+    restored = Workspace.import_bundle(bundle, tmp_path / "restored.pint", "a long test workspace passphrase")
+    with restored.open_recordings() as store:
+        assert store.read_output(session) == ["original recording"]
+    assert Workspace.open(workspace.path, "replacement passphrase").key == replacement.key
+
+
+def test_reused_folder_preserves_both_workspaces(tmp_path, host):
+    original = tmp_path / "Network"
+    moved = tmp_path / "Previous"
+    workspace = Workspace.create(original / "devices.pint", "original passphrase")
+    workspace.hosts.append(host)
+    workspace.save()
+    with RecordStore(workspace.recordings_path, workspace.key):
+        pass
+    original.rename(moved)
+    replacement = Workspace.create(workspace.path, "another passphrase")
+    with RecordStore(replacement.recordings_path, replacement.key) as store:
+        session = store.start_session(host)
+        store.append_output(session, "other recording")
+    saved = replacement.path.read_bytes()
+    with pytest.raises(VaultError, match="changed"):
+        workspace.save()
+    with pytest.raises(VaultError, match="changed"):
+        workspace.export_bundle(tmp_path / "stale.pintbundle")
+    assert not (tmp_path / "stale.pintbundle").exists()
+    assert replacement.path.read_bytes() == saved
+    reopened = Workspace.open(replacement.path, "another passphrase")
+    with RecordStore(reopened.recordings_path, reopened.key) as store:
+        assert store.read_output(session) == ["other recording"]
+    assert Workspace.open(moved / "devices.pint", "original passphrase").hosts == [host]
+
+
+def test_save_checks_for_changes_after_writing_the_temporary_file(workspace, monkeypatch):
+    newer = Workspace.open(workspace.path, "a long test workspace passphrase")
+    newer.hosts[0].name = "Newer name"
+    sync = os.fsync
+
+    def change_during_save(fd):
+        sync(fd)
+        monkeypatch.setattr(os, "fsync", sync)
+        newer.save()
+
+    monkeypatch.setattr(os, "fsync", change_during_save)
+    with pytest.raises(VaultError, match="changed"):
+        workspace.save()
+    assert Workspace.open(workspace.path, "a long test workspace passphrase").hosts[0].name == "Newer name"
+    assert not list(workspace.path.parent.glob(f".{workspace.path.name}.*"))
+
+
+def test_deleted_vault_can_only_be_restored_beside_its_own_recordings(workspace, tmp_path):
+    with workspace.open_recordings():
+        workspace.path.unlink()
+        workspace.save()
+        assert Workspace.open(workspace.path, "a long test workspace passphrase").key == workspace.key
+    workspace.path.unlink()
+    workspace.recordings_path.rename(tmp_path / "previous.sqlite")
+    with RecordStore(workspace.recordings_path, os.urandom(32)):
+        with pytest.raises(VaultError, match="changed"):
+            workspace.save()
+    assert not workspace.path.exists()
+
+
 def test_saving_replaces_a_deleted_workspace_but_not_one_that_has_moved(workspace, tmp_path):
     with RecordStore(workspace.recordings_path, workspace.key):
         pass

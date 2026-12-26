@@ -23,7 +23,7 @@ from pint_terminal.transport import SessionWorker, _HostKeyClient, _match_known_
 from pint_terminal.models import Group, Host
 from pint_terminal.recordings import RecordingError, RecordStore
 from pint_terminal.shell import literal
-from pint_terminal.vault import Workspace
+from pint_terminal.vault import VaultError, Workspace
 
 
 @pytest.fixture(scope="module")
@@ -63,6 +63,45 @@ def window(qt_app, notices, ui_workspace, tmp_path, monkeypatch):
     qt_app.processEvents()
     main.deleteLater()
     qt_app.processEvents()
+
+
+def test_workspace_changed_while_waiting_for_lock_is_never_used(qt_app, ui_workspace, monkeypatch):
+    # Arrange the last save of the first instance during the second one's lock acquisition.
+    stale = Workspace.open(ui_workspace.path, "integration passphrase")
+    first = RecordStore(ui_workspace.recordings_path, ui_workspace.key)
+    acquire = RecordStore.__init__
+
+    def handover(store, *args, **kwargs):
+        ui_workspace.hosts.append(Host(name="New device", address="192.0.2.88"))
+        ui_workspace.save()
+        first.close()
+        acquire(store, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RecordStore, "__init__", handover)
+        with pytest.raises(VaultError, match="changed"):
+            MainWindow(stale)
+    # Failure must release the new lock immediately, even before garbage collection.
+    current = Workspace.open(ui_workspace.path, "integration passphrase")
+    assert current.hosts[-1].name == "New device"
+    assert MainWindow(current).close()
+
+
+def test_close_cannot_overwrite_a_replacement_vault(window, ui_workspace, tmp_path, monkeypatch):
+    replacement = Workspace.create(tmp_path / "other.pint", "other workspace passphrase")
+    replacement.path.replace(ui_workspace.path)
+    saved = ui_workspace.path.read_bytes()
+    recovery = tmp_path / "recovered.pint"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(recovery), ""))
+
+    def save_copy(prompt):
+        assert "changed" in prompt.text()
+        next(b for b in prompt.buttons() if "Save a copy" in b.text().replace("&", "")).click()
+
+    monkeypatch.setattr(QMessageBox, "exec", save_copy)
+    assert window.close()
+    assert ui_workspace.path.read_bytes() == saved
+    assert Workspace.open(recovery, "integration passphrase").hosts == ui_workspace.hosts
 
 
 def test_host_dialog_validates_and_preserves_id_on_edit(qt_app, notices):

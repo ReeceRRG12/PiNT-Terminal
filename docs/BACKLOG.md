@@ -4,6 +4,8 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.7.5 protects against stale workspace saves, checks for gaps in recording backups and limits how long SSH agent requests can delay a login. Check the Windows build with a real agent. The existing recording format has no final row count, so loss at the very end of a recording can go undetected.
+
 Version 0.7.4 fixes four connection faults left from the second review: saved passwords on devices that accept only one of the two kinds of password login they offer, SSH agents that never answer, devices with only a DSA host key, and Telnet devices that close as you type. It still needs a check on real devices.
 
 Version 0.7.3 moves to AsyncSSH 2.25 and connects to older switches that need SHA-1 key exchanges or CBC ciphers. It still needs a check on real switches of that age.
