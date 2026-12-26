@@ -375,6 +375,8 @@ class TransferClient:
                 flags = os.lstat(file.name).st_flags
                 if flags & stat.UF_HIDDEN:
                     os.chflags(file.name, flags & ~stat.UF_HIDDEN, follow_symlinks=False)
+            # Cancellation can arrive while the last buffer is being flushed.
+            self._check_cancelled()
             if overwrite:
                 os.replace(file.name, local)
             else:

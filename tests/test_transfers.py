@@ -617,6 +617,27 @@ async def test_names_that_are_not_utf8_can_be_used(tmp_path, service):
     assert (root / "mémo.txt").read_bytes() == (root / "Réseau" / "new.txt").read_bytes() == b"replaced"
 
 
+def test_cancel_before_installing_a_finished_download_keeps_the_old_file(tmp_path, monkeypatch):
+    target = tmp_path / "backup.cfg"
+    target.write_bytes(b"previous")
+    client = TransferClient(Host(name="FTP", address="127.0.0.1", protocol="ftp"), tmp_path / "known")
+
+    class FTP:
+        data_socket = sock = None
+
+    def receive(_remote, destination, _progress):
+        destination.write(b"new")
+        # The worker has received the data. Cancel arrives before the local commit.
+        client.cancel()
+
+    client._ftp = FTP()
+    monkeypatch.setattr(client, "_download_ftp", receive)
+    with pytest.raises(TransferCancelled):
+        client.download("remote.cfg", target)
+    assert target.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def test_cancel_ftp_download_preserves_existing_file(tmp_path):
     root = tmp_path / "server"
     root.mkdir()
