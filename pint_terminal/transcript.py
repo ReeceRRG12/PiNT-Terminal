@@ -360,6 +360,7 @@ class TranscriptRenderer:
                 self._newline()
             elif char == "c":
                 self._cells.clear()
+                self._last_drawn = ""
                 self._saved_column = 0
                 self._width = self._columns
                 self._truncated_at = None

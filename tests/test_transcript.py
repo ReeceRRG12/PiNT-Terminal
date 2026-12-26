@@ -25,6 +25,10 @@ def test_switch_command_correction_and_pager_erasure():
                            "20 input errors, 0 CRC\n")
 
 
+def test_full_reset_discards_the_previous_character_for_repeat():
+    assert render("first!\x1bc\x1b[3bnew-\x1b[2b") == "new---"
+
+
 def test_backspace_moves_cursor_without_deleting_until_overwritten():
     assert render("abc\b") == "abc"
     assert render("abc\bX\n") == "abX\n"

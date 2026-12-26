@@ -553,6 +553,14 @@ class TerminalTests(unittest.TestCase):
         self.widget.feed("\x1b[2J\x1b[Hx\x1b[9999999999b")
         self.assertEqual(self.widget.screen.display[:2], ["x" * 30, "x" + " " * 29])
 
+    def test_repeat_does_not_reuse_output_from_a_previous_connection_or_reset(self):
+        self.widget.feed("first!")
+        self.widget.start_session()
+        self.widget.feed("\x1b[3bsecond")
+        self.assertEqual(self.screen_text(), "first!\nsecond")
+        self.widget.feed("\x1bc\x1b[2bnew-\x1b[2b")
+        self.assertEqual(self.screen_text(), "first!\nsecond\nnew---")
+
     def test_tab_stops_follow_the_window_width(self):
         def tabbed(columns):
             self.widget.feed("\r\n" + "".join(f"\t{number}" for number in range(1, columns // 8)))

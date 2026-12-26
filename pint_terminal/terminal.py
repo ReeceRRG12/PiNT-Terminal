@@ -224,6 +224,7 @@ class DiskScreen(pyte.Screen):
             super().reset_mode(modes.DECSCNM >> 5, private=True)
         rows = dict(self.buffer)
         super().reset()
+        self._last_drawn = ""
         self.buffer.update(rows)
         self.savepoints.clear()
         used = [row for row, cells in rows.items() if any(cell.data.strip() for cell in cells.values())]
@@ -237,6 +238,7 @@ class DiskScreen(pyte.Screen):
         self._leave_alternate()
         self._save_visible_rows()
         super().reset()
+        self._last_drawn = ""
 
     def resize(self, lines=None, columns=None):
         new_lines, new_columns = lines or self.lines, columns or self.columns
