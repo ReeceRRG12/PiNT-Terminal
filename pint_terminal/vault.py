@@ -467,6 +467,11 @@ class Workspace:
                                 store.close()
                         except RecordingError as exc:
                             raise VaultError("The bundle recordings are damaged or do not belong to this workspace.") from exc
+                    # Extraction and verification can take minutes. Another workspace or
+                    # a pending SQLite log may have arrived since the initial check.
+                    if _taken(destination):
+                        raise VaultError("Choose a new workspace location for this import.")
+                    if database.exists():
                         os.replace(database, recordings)
                         installed_recordings = True
                     os.replace(staging_path / "workspace.pint", destination)

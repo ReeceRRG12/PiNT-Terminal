@@ -148,7 +148,7 @@ Workspace saves use atomic replacement. Recording writes use SQLite WAL and full
 
 If the vault changes while PiNT waits for the lock, open it again to load the latest changes. PiNT also checks the vault before saving. If a different version has taken its place, **Save a copy** lets you keep the devices and settings from the open window separately. That copy has no recordings.
 
-There is no cloud service or passphrase recovery. Back up exported bundles and keep the passphrase separately. Bundle imports are limited to 8 GiB of recordings and 16 MiB of workspace data. Live history has no corresponding limit. Large archives are exported and imported synchronously.
+There is no cloud service or passphrase recovery. Back up exported bundles and keep the passphrase separately. Bundle imports are limited to 8 GiB of recordings and 16 MiB of workspace data. Live history has no corresponding limit. Large archives are exported and imported synchronously. PiNT checks the destination again after verification, before installing the imported files.
 
 PiNT checks each recording for unreadable data and gaps in the sequence of output, events and scrollback rows. Export lists affected recordings and leaves them in the original workspace. Import refuses a bundle with these gaps. A missing final row alone leaves no gap to detect because the format stores no final row count.
 

@@ -556,6 +556,27 @@ def test_portable_bundle_includes_live_wal_and_reopens(workspace, host, tmp_path
         assert [cell["data"] for cell in restored_store.read_lines(session_id, 0, 1)[0]] == ["historic line"]
 
 
+@pytest.mark.parametrize("arrival", ["vault", "recordings", "pending log"])
+def test_import_preserves_a_destination_taken_during_verification(workspace, tmp_path, host, monkeypatch, arrival):
+    with workspace.open_recordings() as store:
+        store.append_output(store.start_session(host), "backup")
+        bundle = workspace.export_bundle(tmp_path / "backup.pintbundle", store)
+    destination = tmp_path / "restored.pint"
+    database = destination.with_suffix(".sessions.sqlite")
+    paths = {"vault": destination, "recordings": database, "pending log": Path(f"{database}-wal")}
+    verify = RecordStore.verify
+
+    def busy_folder(store):
+        verify(store)
+        paths[arrival].write_bytes(b"another copy")
+
+    monkeypatch.setattr(RecordStore, "verify", busy_folder)
+    with pytest.raises(VaultError, match="new workspace location"):
+        Workspace.import_bundle(bundle, destination, "a long test workspace passphrase")
+    assert paths[arrival].read_bytes() == b"another copy"
+    assert [name for name, path in paths.items() if path.exists()] == [arrival]
+
+
 def test_import_wrong_password_leaves_no_destination(workspace, tmp_path):
     bundle = workspace.export_bundle(tmp_path / "backup.zip")
     destination = tmp_path / "restored.pint"
