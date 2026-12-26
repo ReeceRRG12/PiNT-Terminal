@@ -397,6 +397,8 @@ class TransferClient:
                 progress(done, total)
 
         self._ftp.retrbinary(f"RETR {remote}", receive, blocksize=65536)
+        if done < total:
+            raise OSError("The remote file became shorter during the download.")
 
     async def _download_sftp(self, remote, destination, progress):
         self._check_cancelled()

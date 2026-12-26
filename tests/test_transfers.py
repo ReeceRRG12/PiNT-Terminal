@@ -135,6 +135,34 @@ def test_download_staging_keeps_the_destination_name_and_private_file(tmp_path, 
         assert stat.S_IMODE(target.stat().st_mode) & 0o077 == 0
 
 
+@pytest.mark.parametrize("size", [8, 4, 2, 0, None])
+def test_ftp_download_checks_the_expected_length(tmp_path, size):
+    target = tmp_path / "backup.cfg"
+    target.write_bytes(b"previous")
+
+    class FTP:
+        def voidcmd(self, _command):
+            pass
+        def size(self, _name):
+            return size
+        def retrbinary(self, _command, receive, blocksize):
+            receive(b"da")
+            receive(b"ta")
+            return "226 Transfer complete"
+
+    client = TransferClient(Host(name="FTP", address="127.0.0.1", protocol="ftp"), tmp_path / "known")
+    client._ftp = FTP()
+    if size and size > 4:
+        with pytest.raises(OSError, match="shorter"):
+            client.download("remote.cfg", target)
+        assert target.read_bytes() == b"previous"
+    else:
+        # Growth, exact size and unavailable size are all valid.
+        client.download("remote.cfg", target)
+        assert target.read_bytes() == b"data"
+    assert list(tmp_path.iterdir()) == [target]
+
+
 @pytest.mark.parametrize("server_type", ["modern", "older", "replies 450"])
 def test_ftp_round_trip(tmp_path, server_type):
     root = tmp_path / "ftp"
