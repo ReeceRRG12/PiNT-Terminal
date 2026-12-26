@@ -545,6 +545,22 @@ class TerminalTests(unittest.TestCase):
         self.widget.feed("\x1b[?7l\x1b[3;1Habcdefgh")
         self.assertEqual(line_text(self.widget._rows(2, 1)[0]), "abcdh")
 
+    def test_editing_either_half_of_a_wide_character_keeps_columns_aligned(self):
+        self.widget.screen.resize(lines=2, columns=8)
+        self.widget.feed("界x\rA\r\n界x\r\x1b[CZ\r\n界x\r\x1b[X\r\n界x\r\x1b[C\x1b[K")
+        # Read both the live screen and the rows already saved to scrollback.
+        self.assertEqual([line_text(row) for row in self.widget._rows(0, 4)], ["A x", " Zx", "  x", ""])
+        self.widget.select_all()
+        self.assertEqual(self.widget.selected_text(), "A x\n Zx\n  x")
+
+    def test_shifting_or_clipping_a_wide_character_clears_the_cut_edge(self):
+        self.widget.screen.resize(lines=3, columns=5)
+        self.widget.feed("界x\r\x1b[P\r\n界x\r\x1b[C\x1b[@\r\nabc界\r\x1b[@")
+        self.assertEqual([line_text(row) for row in self.widget._rows(0, 3)], [" x", "   x", " abc"])
+        self.widget.feed("\rabc界")
+        self.widget.screen.resize(columns=4)
+        self.assertEqual(line_text(self.widget.screen.cells(2)), "abc")
+
     def test_repeat_character(self):
         self.widget.screen.resize(lines=4, columns=30)
         self.widget.feed("Name-\x1b[19bStatus\r\n界\x1b[2b\x1b[bend\r\n")

@@ -138,6 +138,18 @@ class DiskScreen(pyte.Screen):
             if above and above.wrapped and not any(cell.data.strip() for cell in row.values()):
                 above.wrapped = 0  # zsh leaves a shortened command like this, then prints its output here.
 
+    @staticmethod
+    def _clear_split_character(line, column):
+        """An edit at this cell boundary must not leave half a wide glyph behind."""
+        right = line.get(column)
+        if right is None or right.data or column <= 0:
+            return
+        left = line[column - 1]
+        # An empty cell can also be padding before a wrap.
+        if left.data and wcwidth(left.data[0]) == 2:
+            line[column - 1] = left._replace(data=" ")
+            line[column] = right._replace(data=" ")
+
     def draw(self, data):
         """Draw text as pyte does, without stopping at a character that takes no space."""
         cursor = self.cursor
@@ -165,6 +177,8 @@ class DiskScreen(pyte.Screen):
                 if insert:
                     self.insert_characters(count * width)
                 line, end = self.buffer[cursor.y], cursor.x + count * width
+                self._clear_split_character(line, cursor.x)
+                self._clear_split_character(line, end)
                 if width == 1:
                     line.update(zip(range(cursor.x, end), map(cells.__getitem__, text[:count])))
                 else:
@@ -179,6 +193,7 @@ class DiskScreen(pyte.Screen):
     def _wrap(self):
         line = self.buffer[self.cursor.y]
         if self.cursor.x < self.columns:
+            self._clear_split_character(line, self.cursor.x)
             line[self.cursor.x] = self.cursor.attrs._replace(data="")  # A wide character did not fit.
         line.wrapped = self.columns
         self.carriage_return()
@@ -262,6 +277,7 @@ class DiskScreen(pyte.Screen):
         })
         if new_columns < self.columns:
             for cells in self.buffer.values():
+                self._clear_split_character(cells, new_columns)
                 if cells.wrapped > new_columns:
                     cells.wrapped = 0
                 for column in list(cells):
@@ -301,22 +317,34 @@ class DiskScreen(pyte.Screen):
             self._start_row()
 
     def erase_in_line(self, how=0, private=False):
+        if how in (0, 1):
+            self._clear_split_character(self.buffer[self.cursor.y], self.cursor.x + how)
         super().erase_in_line(how, private)
         self._erased_to(self.cursor.x + 1 if how == 1 else self.columns)
         if how == 2:
             self._start_row()
 
+    def _clear_cut_edges(self, count):
+        line = self.buffer[self.cursor.y]
+        self._clear_split_character(line, self.cursor.x)
+        self._clear_split_character(line, self.cursor.x + (count or 1))
+
     def erase_characters(self, count=None):
+        self._clear_cut_edges(count)
         super().erase_characters(count)
         self._erased_to(self.cursor.x + (count or 1))
 
     def delete_characters(self, count=None):
+        self._clear_cut_edges(count)
         super().delete_characters(count)
         self._erased_to(self.columns)
 
     def insert_characters(self, count=None):
-        super().insert_characters(count)
         line = self.buffer[self.cursor.y]
+        self._clear_split_character(line, self.cursor.x)
+        if self.columns - (count or 1) > self.cursor.x:
+            self._clear_split_character(line, self.columns - (count or 1))
+        super().insert_characters(count)
         line.pop(self.columns, None)  # pyte keeps one character that was pushed off the end.
         if line.wrapped < self.columns:
             line.wrapped = 0
