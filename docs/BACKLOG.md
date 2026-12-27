@@ -4,6 +4,8 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.7.6 also adds SSH and Telnet requests from PiNT Desktop. Check cold and warm launches, foreground activation, locked workspaces, cancellation and explicit login choice on each platform. Verify the packaged Windows path and version after moving the EXE.
+
 Version 0.7.6 is in local review. Recheck the destination after verifying an import. Protect open workspace files and preserve earlier transcripts and downloads on error. Check short FTP transfers, cancellation and retries. Verify cursor replies at the right margin, character repeats after reset and editing wide text. Check the application version against the packaged notices. Publication is pending approval.
 
 Version 0.7.5 protects against stale workspace saves, checks for gaps in recording backups and limits how long SSH agent requests can delay a login. Check the Windows build with a real agent. The existing recording format has no final row count, so loss at the very end of a recording can go undetected.

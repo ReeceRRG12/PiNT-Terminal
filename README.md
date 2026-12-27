@@ -2,7 +2,7 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
-**Source version 0.7.6** is in testing. It protects open workspaces and existing transcript exports, rechecks import destinations and handles short or cancelled downloads. It also corrects terminal cursor replies, character repeats and wide text edits. The downloads below remain at 0.7.5.
+**Source version 0.7.6** is in testing. It adds SSH and Telnet quick connect from PiNT Desktop, protects open workspaces and existing transcript exports, rechecks import destinations and handles short or cancelled downloads. It also corrects terminal cursor replies, character repeats and wide text edits. The downloads below remain at 0.7.5.
 
 **Version 0.7.5** protects newer workspace edits from an older window, checks recordings for missing rows during export and import, and applies the 20-second SSH agent timeout to the actual login requests.
 
@@ -47,6 +47,21 @@ For a disposable visual preview with example hosts and no automatic network conn
 
 ```sh
 python -m pint_terminal --demo
+```
+
+## Open from PiNT Desktop in 0.7.6
+
+Open the Windows EXE once so Desktop can find it. If you move the EXE, open it again in its new location. On macOS use the PiNT Terminal app bundle.
+
+An SSH or Telnet request opens a confirmation window in the first running copy of Terminal. If Terminal is closed, it starts with the usual workspace chooser. Only the latest request waits while you unlock. You can still start Terminal normally to open a different workspace in a separate window.
+
+Check the address and port, especially for devices discovered on the network. SSH starts with manual login. To use saved credentials, choose the group and device with the matching address and protocol. A saved device uses its own port. Telnet is unencrypted and login is interactive. **Connect** opens a session without adding a device to the vault. **Cancel** discards the request. Sessions use the usual recording and SSH host key checks.
+
+From source, pass the protocol and one IP address as separate arguments. IPv6 can include an interface scope.
+
+```sh
+python -m pint_terminal --connect ssh 192.0.2.10
+python -m pint_terminal --connect telnet fe80::10%en0
 ```
 
 ## Application updates

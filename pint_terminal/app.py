@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .models import SERIAL_FLOW_CONTROL, Group, Host, one_line
 from .dialogs import GroupDialog, HostDialog, SerialQuickConnectDialog
+from .connect_dialog import ConnectDialog
+from .handoff import ConnectRequest, Handoff, register_executable
 from .vault import Workspace
 from .recordings import RecordingError
 from .recording_view import RecordingView
@@ -1981,17 +1983,126 @@ def demo_workspace(folder):
     return workspace
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description="PiNT Terminal")
+def _bring_forward(widget):
+    if widget.isMinimized():
+        widget.setWindowState(widget.windowState() & ~Qt.WindowMinimized)
+    widget.raise_()
+    widget.activateWindow()
+    if sys.platform == "win32":
+        import ctypes
+        if not ctypes.windll.user32.SetForegroundWindow(ctypes.c_void_p(int(widget.winId()))):
+            QApplication.alert(widget)
+
+
+class ConnectionPrompts:
+    """Keep just the latest pending address, never replace a form being edited."""
+
+    def __init__(self, welcome, request):
+        self.welcome = welcome
+        self.pending = request
+        self.window = self.dialog = None
+        self.retry = QTimer(welcome)
+        self.retry.setSingleShot(True)
+        self.retry.timeout.connect(self.present)
+        # A second Mac launch may take focus back as it quits.
+        self.refocus = QTimer(welcome)
+        self.refocus.setSingleShot(True)
+        self.refocus.timeout.connect(self.focus)
+
+    def receive(self, request):
+        self.pending = request
+        if self.window and not self.dialog and QApplication.activeModalWidget():
+            self.focus()
+        self.present()
+        if sys.platform == "darwin":
+            self.refocus.start(350)
+
+    def unlocked(self, window):
+        self.window = window
+        if self.pending:
+            self.retry.start(0)
+
+    def focus(self):
+        if self.pending or self.dialog:
+            target = QApplication.activeModalWidget() or self.dialog or self.window or self.welcome
+            if target.isVisible():
+                _bring_forward(target)
+
+    def present(self):
+        if not self.pending:
+            return
+        if not self.window or self.dialog:
+            self.focus()
+            return
+        if not self.window.isVisible():
+            return
+        if QApplication.activeModalWidget():
+            # Don't interrupt a password, key approval or another modal task.
+            self.retry.start(150)
+            return
+        if self.window.isMinimized():
+            self.window.setWindowState(self.window.windowState() & ~Qt.WindowMinimized)
+        self.dialog = ConnectDialog(self.window, self.window.workspace, self.pending)
+        self.pending = None
+        self.dialog.finished.connect(self.finished)
+        self.dialog.setModal(True)
+        self.dialog.show()
+        self.focus()
+
+    def finished(self, result):
+        dialog, self.dialog = self.dialog, None
+        dialog.deleteLater()
+        if result == QDialog.Accepted and dialog.host() is not None:
+            self.window.open_terminal(dialog.host())
+        if self.pending:
+            self.retry.start(0)
+
+
+def parse_options(argv):
+    parser = argparse.ArgumentParser(description="PiNT Terminal", allow_abbrev=False)
     parser.add_argument("--demo", action="store_true", help="Open a disposable workspace with example hosts; no connections are made")
     parser.add_argument("--screenshot", type=Path, help="Save a demo window screenshot and exit")
     parser.add_argument("--page", type=int, default=0, choices=range(5), help="Demo page to display")
+    parser.add_argument("--connect", nargs=2, metavar=("PROTOCOL", "IP"), help="Review an SSH or Telnet connection")
+    if "--connect" in argv and (len(argv) != 3 or argv[0] != "--connect" or argv[1] not in ("ssh", "telnet")
+                               or argv[2].startswith("-")):
+        parser.error("Use --connect ssh IP or --connect telnet IP on its own.")
     args = parser.parse_args(argv)
+    if args.connect:
+        try:
+            args.connect = ConnectRequest(*args.connect)
+        except ValueError:
+            parser.error("Enter one IPv4 or IPv6 address, optionally with an IPv6 scope.")
     if args.screenshot and not args.demo:
         parser.error("--screenshot requires --demo")
+    return args
+
+
+def main(argv=None):
+    args = parse_options(sys.argv[1:] if argv is None else argv)
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("PiNT Terminal")
     app.setOrganizationName("PiNT")
+    register_executable(QSettings())
+    handoff = None
+    if not args.demo:
+        handoff = Handoff()
+        try:
+            if handoff.start(args.connect):
+                return 0
+        except OSError as exc:
+            if args.connect:
+                QMessageBox.warning(None, "Cannot open connection", str(exc))
+                return 1
+            # A failure in local discovery must not prevent ordinary use.
+    try:
+        return run(app, args, handoff)
+    finally:
+        if handoff:
+            handoff.close()
+
+
+def run(app, args, handoff):
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "pint-terminal.png")))
     settings = None if args.demo else QSettings()
     apply_theme(app, saved_theme(settings) if settings else DEFAULT_THEME)
@@ -2001,6 +2112,8 @@ def main(argv=None):
         workspace = demo_workspace(demo_dir.name)
     else:
         welcome = Welcome()
+        prompts = ConnectionPrompts(welcome, args.connect)
+        handoff.received.connect(prompts.receive)
         notice = UpdateNotice(welcome) if checks_enabled(settings) else None
         if welcome.exec() != QDialog.Accepted:
             if notice:
@@ -2027,6 +2140,8 @@ def main(argv=None):
             window.resize(max(1100, min(size[0], 3840)), max(720, min(size[1], 2160)))
         window.show_page(min(4, max(0, int(workspace.settings.get("last_page", 0)))))
     window.show()
+    if not args.demo:
+        prompts.unlocked(window)
     if args.screenshot:
         def capture():
             args.screenshot.parent.mkdir(parents=True, exist_ok=True)
