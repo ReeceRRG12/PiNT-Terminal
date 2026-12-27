@@ -2,7 +2,7 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
-**Source version 0.7.6** is in testing. It adds SSH and Telnet quick connect from PiNT Desktop, protects open workspaces and existing transcript exports, rechecks import destinations and handles short or cancelled downloads. It also corrects terminal cursor replies, character repeats and wide text edits. The downloads below remain at 0.7.5.
+**Version 0.7.6** accepts SSH and Telnet requests from compatible versions of PiNT Desktop, protects open workspaces and existing transcript exports, rechecks import destinations and handles short or cancelled downloads. It also corrects terminal cursor replies, character repeats and wide text edits.
 
 **Version 0.7.5** protects newer workspace edits from an older window, checks recordings for missing rows during export and import, and applies the 20-second SSH agent timeout to the actual login requests.
 
@@ -10,10 +10,10 @@ PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Teln
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.7.5](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.5).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.7.6](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.6).
 
-- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.7.5-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.5/PiNT-Terminal-0.7.5-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows x64** · Download and run [PiNT-Terminal-0.7.5-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.5/PiNT-Terminal-0.7.5-Windows-x64.exe). This standalone executable includes Python and its runtime.
+- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.7.6-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.6/PiNT-Terminal-0.7.6-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows x64** · Download and run [PiNT-Terminal-0.7.6-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.6/PiNT-Terminal-0.7.6-Windows-x64.exe). This standalone executable includes Python and its runtime.
 
 The Windows executable is unsigned. The Mac app uses an ad hoc signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
@@ -51,7 +51,7 @@ python -m pint_terminal --demo
 
 ## Open from PiNT Desktop in 0.7.6
 
-Open the Windows EXE once so Desktop can find it. If you move the EXE, open it again in its new location. On macOS use the PiNT Terminal app bundle.
+This needs a version of PiNT Desktop that can send the request. Open the Windows EXE once so Desktop can find it. If you move the EXE, open it again in its new location. On macOS use the PiNT Terminal app bundle.
 
 An SSH or Telnet request opens a confirmation window in the first running copy of Terminal. If Terminal is closed, it starts with the usual workspace chooser. Only the latest request waits while you unlock. You can still start Terminal normally to open a different workspace in a separate window.
 

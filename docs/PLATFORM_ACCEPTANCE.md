@@ -1,5 +1,15 @@
 # Platform acceptance
 
+## 0.7.6 quick connect, file handling and terminal checks
+
+On 27 December 2026 the Apple Silicon Mac suite passed **694 tests and 58 subtests** with two Windows-only skips. The focused checks on Windows 11 ARM64 using x64 Python passed **72 tests** with one Unix-only skip.
+
+- **Quick connect** · Checked invalid arguments and local messages, competing launches, independent workspaces, unlock, cancellation, shared IP addresses, scoped IPv6 and explicit device selection. The Mac test launcher used a synthetic unlock and the same compiled Terminal modules as the app. On Windows the original window regained focus after the forwarding process exited. Local SSH and Telnet servers received connections only after confirmation.
+- **Files** · Checked transcript failure, short FTP replies, cancellation, replacement consent, protection of open workspace files and new files appearing during an import.
+- **Terminal** · Checked the rightmost cursor column, repeated characters after reset and reconnect, and edits to double-width characters.
+
+See the [0.7.6 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.6) for package checks. A click from a compatible packaged PiNT Desktop, physical devices and macOS 15.4 were not tested.
+
 ## 0.7.5 workspace, recording and SSH checks
 
 On 26 December 2026 the Apple Silicon Mac suite passed **600 tests and 58 subtests** with two Windows-only skips. Tests used synthetic workspaces and local services.
