@@ -58,6 +58,7 @@ class _Row(pyte.screens.StaticDefaultDict):
 
     wrapped = 0  # The column where its text ran on to the next row, or 0.
     continues = False  # Whether text ran on to it from the row before.
+    retained = 0  # Previously visible columns hidden by a smaller view.
 
 
 class _Cells(dict):
@@ -95,7 +96,8 @@ class DiskScreen(pyte.Screen):
 
     def cells(self, row: int) -> list[dict]:
         line = self.buffer[row]
-        cells = [line[column]._asdict() for column in range(line.wrapped or self.columns)]
+        width = line.wrapped or max(self.columns, line.retained)
+        cells = [line[column]._asdict() for column in range(width)]
         if line.wrapped:
             cells[-1]["wrap"] = True
         if line.continues:
@@ -105,7 +107,9 @@ class DiskScreen(pyte.Screen):
     def _save_row(self, row):
         line = self.buffer[row]
         # Columns that were never written take the row's default. pyte can write one past the end.
-        width = line.wrapped or (min(max(line, default=-1) + 1, self.columns) if line.default == _BLANK else self.columns)
+        width = line.wrapped or max(self.columns, line.retained)
+        if line.default == _BLANK and not line.wrapped:
+            width = min(max(line, default=-1) + 1, width)
         cells = [line[column] for column in range(width)]
         while cells and not line.wrapped and cells[-1] == _BLANK:
             cells.pop()
@@ -150,6 +154,22 @@ class DiskScreen(pyte.Screen):
             line[column - 1] = left._replace(data=" ")
             line[column] = right._replace(data=" ")
 
+    def _clip(self, line, columns):
+        self._clear_split_character(line, columns)
+        if line.wrapped > columns:
+            line.wrapped = 0
+        for column in list(line):
+            if column >= columns:
+                line.pop(column)
+        line.retained = 0
+
+    def _editing_row(self):
+        """Once the device rewrites a row at the new width, discard its hidden tail."""
+        line = self.buffer[self.cursor.y]
+        if line.retained:
+            self._clip(line, self.columns)
+        return line
+
     def draw(self, data):
         """Draw text as pyte does, without stopping at a character that takes no space."""
         cursor = self.cursor
@@ -176,7 +196,7 @@ class DiskScreen(pyte.Screen):
                 count = max(1, min(len(text), self.columns - cursor.x))
                 if insert:
                     self.insert_characters(count * width)
-                line, end = self.buffer[cursor.y], cursor.x + count * width
+                line, end = self._editing_row(), cursor.x + count * width
                 self._clear_split_character(line, cursor.x)
                 self._clear_split_character(line, end)
                 if width == 1:
@@ -193,9 +213,10 @@ class DiskScreen(pyte.Screen):
     def _wrap(self):
         line = self.buffer[self.cursor.y]
         if self.cursor.x < self.columns:
+            line = self._editing_row()
             self._clear_split_character(line, self.cursor.x)
             line[self.cursor.x] = self.cursor.attrs._replace(data="")  # A wide character did not fit.
-        line.wrapped = self.columns
+        line.wrapped = max(self.columns, line.retained)
         self.carriage_return()
         self.index()
         self.buffer[self.cursor.y].continues = True
@@ -255,7 +276,7 @@ class DiskScreen(pyte.Screen):
         super().reset()
         self._last_drawn = ""
 
-    def resize(self, lines=None, columns=None):
+    def resize(self, lines=None, columns=None, *, view=False):
         new_lines, new_columns = lines or self.lines, columns or self.columns
         if (new_lines, new_columns) == (self.lines, self.columns):
             return
@@ -275,19 +296,20 @@ class DiskScreen(pyte.Screen):
             row - top_drop: cells for row, cells in self.buffer.items()
             if top_drop <= row < self.lines - bottom_drop
         })
-        if new_columns < self.columns:
+        if new_columns != self.columns:
             for cells in self.buffer.values():
-                self._clear_split_character(cells, new_columns)
-                if cells.wrapped > new_columns:
-                    cells.wrapped = 0
-                for column in list(cells):
-                    if column >= new_columns:
-                        cells.pop(column)
+                if new_columns < self.columns and (not view or self.alternate):
+                    self._clip(cells, new_columns)
+                else:
+                    # A splitter drag must not erase completed text. Keep it on its
+                    # original row for Find, copy and the eventual write to history.
+                    width = max(cells.retained, cells.wrapped, min(max(cells, default=-1) + 1, self.columns))
+                    cells.retained = width if width > new_columns else 0
         self.tabstops = {stop for stop in self.tabstops if stop < new_columns}
         self.tabstops.update(stop for stop in range(8, new_columns, 8) if stop >= self.columns)
         self.cursor.y = max(0, min(self.cursor.y - top_drop, new_lines - 1))
         if new_columns != self.columns:
-            self.cursor.x = min(self.cursor.x, new_columns - 1)
+            self.cursor.x = min(self.cursor.x, new_columns if view and not self.alternate else new_columns - 1)
         self.lines, self.columns = new_lines, new_columns
         self.set_margins()
         self.dirty.update(range(self.lines))
@@ -312,20 +334,21 @@ class DiskScreen(pyte.Screen):
         super().erase_in_display(how, *args, **kwargs)
         for row, cells in self.buffer.items():
             if how == 2 or (row > self.cursor.y if how == 0 else row < self.cursor.y):
-                cells.wrapped, cells.continues = 0, False
+                cells.wrapped, cells.continues, cells.retained = 0, False, 0
         if how == 0 and self.cursor.x == 0:
             self._start_row()
 
     def erase_in_line(self, how=0, private=False):
+        line = self._editing_row()
         if how in (0, 1):
-            self._clear_split_character(self.buffer[self.cursor.y], self.cursor.x + how)
+            self._clear_split_character(line, self.cursor.x + how)
         super().erase_in_line(how, private)
         self._erased_to(self.cursor.x + 1 if how == 1 else self.columns)
         if how == 2:
             self._start_row()
 
     def _clear_cut_edges(self, count):
-        line = self.buffer[self.cursor.y]
+        line = self._editing_row()
         self._clear_split_character(line, self.cursor.x)
         self._clear_split_character(line, self.cursor.x + (count or 1))
 
@@ -340,7 +363,7 @@ class DiskScreen(pyte.Screen):
         self._erased_to(self.columns)
 
     def insert_characters(self, count=None):
-        line = self.buffer[self.cursor.y]
+        line = self._editing_row()
         self._clear_split_character(line, self.cursor.x)
         if self.columns - (count or 1) > self.cursor.x:
             self._clear_split_character(line, self.columns - (count or 1))
@@ -380,7 +403,7 @@ class DiskScreen(pyte.Screen):
         self._normal_state = None
         self.alternate = False
         # These are original normal-screen rows, so preserve any removed rows.
-        self.resize(columns=columns, lines=lines)
+        self.resize(columns=columns, lines=lines, view=True)
         self.dirty.update(range(self.lines))
 
     def set_mode(self, *modes, **kwargs):
@@ -611,6 +634,7 @@ class TerminalWidget(QAbstractScrollArea):
         self._history_count = store.line_count(session_id)
         self._connected = False
         self._selection_start = self._selection_end = None
+        self._unclipped_cursor = None
         self._top_line = 0
         self._logical_maximum = 0
         self._wheel_rows = 0.0
@@ -626,10 +650,7 @@ class TerminalWidget(QAbstractScrollArea):
         font.setPointSize(12)
         font.setStyleHint(QFont.StyleHint.Monospace)
         self.setFont(font)
-        metrics = QFontMetrics(font)
-        self._cell_width = max(1, metrics.horizontalAdvance("M"))
-        self._cell_height = max(1, metrics.height() + 2)
-        self._ascent = metrics.ascent() + 1
+        self._measure_cells()
         self._padding = 8
         reply = self.input_ready.emit if automatic_replies else lambda _: None
         self.screen = DiskScreen(80, 24, self._append_line, reply)
@@ -643,6 +664,23 @@ class TerminalWidget(QAbstractScrollArea):
         self.verticalScrollBar().valueChanged.connect(self._scroll_changed)
         self.setObjectName("terminal")
         self._update_range(True)
+
+    def _measure_cells(self):
+        metrics = QFontMetrics(self.font(), self.viewport())
+        self._cell_width = max(1, metrics.horizontalAdvance("M"))
+        self._cell_height = max(1, metrics.height() + 2)
+        self._ascent = metrics.ascent() + 1
+
+    def event(self, event):
+        handled = super().event(event)
+        if hasattr(self, "screen") and event.type() in (
+            QEvent.Type.DevicePixelRatioChange, QEvent.Type.ScreenChangeInternal,
+            QEvent.Type.FontChange, QEvent.Type.Show,
+        ):
+            self._measure_cells()
+            self._fit_screen()
+            self.viewport().update()
+        return handled
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -701,6 +739,7 @@ class TerminalWidget(QAbstractScrollArea):
     def _change(self, draw):
         follow = self._top_line >= self._logical_maximum
         old_alternate = self.screen.alternate
+        self._unclipped_cursor = None
         with self._changing_screen():
             draw()
         if old_alternate != self.screen.alternate:
@@ -710,6 +749,10 @@ class TerminalWidget(QAbstractScrollArea):
             follow = True
         self._update_range(follow)
         self.viewport().update()
+
+    @property
+    def connected(self):
+        return self._connected
 
     def set_connected(self, connected: bool):
         self._connected = connected
@@ -849,24 +892,43 @@ class TerminalWidget(QAbstractScrollArea):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if not hasattr(self, "screen"):
+        if hasattr(self, "screen"):
+            self._fit_screen()
+
+    def _fit_screen(self):
+        # Reparenting can briefly leave a hidden terminal with an empty viewport.
+        if (not self.isVisible() or self.viewport().width() < self._padding * 2 + 2 * self._cell_width
+                or self.viewport().height() < self._padding * 2 + self._cell_height):
             return
         columns = max(2, (self.viewport().width() - self._padding * 2) // self._cell_width)
         lines = self._visible_rows()
         if (columns, lines) != (self.screen.columns, self.screen.lines):
             follow = self._top_line >= self._logical_maximum
             with self._changing_screen():
-                self.screen.resize(columns=columns, lines=lines)
-            self._selection_start = self._selection_end = None
-            self.cancel_find()
-            self._find_match = None
+                # Rows leaving the normal screen go to history at the same
+                # absolute indices, so selection and an active search stay valid.
+                if not self.screen.alternate and self._unclipped_cursor is None:
+                    self._unclipped_cursor = self.screen.cursor.x
+                self.screen.resize(columns=columns, lines=lines, view=True)
+                if self._unclipped_cursor is not None:
+                    self.screen.cursor.x = min(self._unclipped_cursor, columns)
             self._update_range(follow)
             self.resized.emit(columns, lines)
 
     def focusNextPrevChild(self, next):
         return False
 
+    def accepts_input(self):
+        """Only the visible terminal with keyboard focus may handle user input."""
+        window = self.window()
+        return (self.isVisible() and self.isEnabled() and not window.isMinimized()
+                and QApplication.activeWindow() is window and QApplication.focusWidget() is self
+                and QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None)
+
     def keyPressEvent(self, event):
+        event.accept()
+        if not self.accepts_input():
+            return
         modifiers, key = event.modifiers(), event.key()
         ctrl_shift = bool(modifiers & Qt.KeyboardModifier.ControlModifier and modifiers & Qt.KeyboardModifier.ShiftModifier) and not _windows_altgr_text(event)
         # Qt uses ControlModifier for the platform command key, including Cmd
@@ -888,20 +950,20 @@ class TerminalWidget(QAbstractScrollArea):
                 self._selection_start = self._selection_end = None
                 self.scroll_to_line(self._logical_maximum)
                 self.input_ready.emit(sequence)
-        event.accept()
 
     def inputMethodEvent(self, event):
-        if self._connected and event.commitString():
+        if self._connected and self.accepts_input() and event.commitString():
             self._selection_start = self._selection_end = None
             self.scroll_to_line(self._logical_maximum)
             self.input_ready.emit(event.commitString())
         event.accept()
 
     def paste(self):
-        if not self._connected:
+        if not self._connected or not self.accepts_input():
             return
         text = QApplication.clipboard().text().replace("\r\n", "\n").replace("\r", "\n")
-        if not text:
+        # A platform clipboard request can process events while waiting for its owner.
+        if not text or not self._connected or not self.accepts_input():
             return
         if self.screen.bracketed_paste:
             # Clipboard text must not be able to end the paste and run as input.
@@ -1112,11 +1174,14 @@ class TerminalWidget(QAbstractScrollArea):
         menu = QMenu(self)
         copy = menu.addAction("Copy selection", self.copy_selection)
         copy.setEnabled(bool(self._selection() and self._selection_start != self._selection_end))
-        paste = menu.addAction("Paste", self.paste)
-        paste.setEnabled(self._connected)
+        paste = menu.addAction("Paste")
+        paste.setEnabled(self._connected and self.accepts_input())
         menu.addSeparator()
         menu.addAction("Select all", self.select_all)
         menu.addAction("Find…", self.find_requested.emit)
         menu.addSeparator()
         menu.addAction("Jump to live output", lambda: self.scroll_to_line(self._logical_maximum))
-        menu.exec(event.globalPos())
+        # A popup temporarily owns keyboard focus. Recheck the original target after dismissal.
+        if menu.exec(event.globalPos()) is paste:
+            self.paste()
+        menu.deleteLater()

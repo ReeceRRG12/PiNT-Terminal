@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QLineEdit,
     QComboBox, QSpinBox, QDialog, QFileDialog,
     QMessageBox, QInputDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView,
+    QStackedWidget, QTableWidget, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QSplitter, QPlainTextEdit, QProgressBar, QTextBrowser,
     QTreeWidget, QTreeWidgetItem,
 )
@@ -34,6 +34,9 @@ from .vault import Workspace
 from .recordings import RecordingError
 from .recording_view import RecordingView
 from .terminal import TerminalWidget
+from .session_area import SessionArea, SessionView
+from .session_layout import Placeholder, change_layout, restore_layout
+from .window_geometry import watch_window
 from .transport import ChangedHostKey, LoginRefused, SessionWorker, TrustedKeys, error_text, replace_host_key, trust_host_key
 from .transfers import TransferClient, UnknownHostKey, readable
 from .transfer_queue import TransferQueue, Transfer
@@ -183,13 +186,13 @@ class Job(QThread):
             self.failed.emit(exc)
 
 
-class SessionPane(QWidget):
+class SessionPane(SessionView):
     _DRAW_SECONDS = 0.01
     storage_error = Signal(str)
 
-    def __init__(self, main, host, demo=False):
-        super().__init__()
-        self.main, self.host = main, main.workspace.resolve_host(host)
+    def __init__(self, main, host, demo=False, *, demo_end=None):
+        super().__init__(main, host)
+        self.host = main.workspace.resolve_host(host)
         self.session_id = main.store.start_session(host)
         self.worker = None
         self.closed_record = False
@@ -207,21 +210,20 @@ class SessionPane(QWidget):
         self.output_timer.setInterval(16)
         self.output_timer.timeout.connect(self.drain_output)
         self.output_timer.start()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout = self.body
         controls = QHBoxLayout()
-        controls.setContentsMargins(12, 8, 12, 8)
-        if host.protocol == "serial":
-            self.state = label("Ready", "muted")
-            self.state.setWordWrap(True)
-        else:
-            self.state = StatusLabel("Ready")
+        controls.setContentsMargins(8, 5, 8, 5)
+        controls.setSpacing(6)
+        self.state = StatusLabel("Ready")
+        self.state.setMinimumWidth(90)
         controls.addWidget(self.state, 1)
-        controls.addWidget(label("●  Encrypted recording", "eyebrow"))
-        controls.addWidget(button("Select all", self.select_all))
-        controls.addWidget(button("Find…", self.show_find, glyph="search"))
-        self.reconnect_button = button("Reconnect", self.reconnect)
-        self.disconnect_button = button("Disconnect", self.disconnect)
+        self.recording_label = label("●  Encrypted recording", "eyebrow")
+        self.select_button = button("Select all", self.select_all, kind="compact")
+        controls.addWidget(self.recording_label)
+        controls.addWidget(self.select_button)
+        controls.addWidget(button("Find…", self.show_find, kind="compact"))
+        self.reconnect_button = button("Reconnect", self.reconnect, kind="compact")
+        self.disconnect_button = button("Disconnect", self.disconnect, kind="compact")
         controls.addWidget(self.reconnect_button)
         controls.addWidget(self.disconnect_button)
         layout.addLayout(controls)
@@ -231,7 +233,8 @@ class SessionPane(QWidget):
         self.terminal.find_requested.connect(self.show_find)
         self.find_bar = QWidget()
         find_layout = QHBoxLayout(self.find_bar)
-        find_layout.setContentsMargins(12, 0, 12, 8)
+        find_layout.setContentsMargins(8, 0, 8, 6)
+        find_layout.setSpacing(5)
         self.find_input = QLineEdit()
         self.find_input.setPlaceholderText("Find in terminal history")
         self.find_input.setClearButtonEnabled(True)
@@ -240,12 +243,13 @@ class SessionPane(QWidget):
         self.find_result = label("", "muted")
         self.terminal.find_status.connect(self.find_result.setText)
         find_layout.addWidget(self.find_input, 1)
-        find_layout.addWidget(self.find_result)
-        find_layout.addWidget(button("Previous", lambda: self.find_next(backwards=True)))
-        find_layout.addWidget(button("Next", self.find_next))
-        find_layout.addWidget(button("Close", self.hide_find))
+        find_layout.addWidget(button("Previous", lambda: self.find_next(backwards=True), kind="compact"))
+        find_layout.addWidget(button("Next", self.find_next, kind="compact"))
+        find_layout.addWidget(button("Close", self.hide_find, kind="compact"))
         self.find_bar.hide()
         layout.addWidget(self.find_bar)
+        layout.addWidget(self.find_result)
+        self.find_result.hide()
         layout.addWidget(self.terminal, 1)
         find_action = QAction("Find in terminal", self)
         find_action.setShortcut(QKeySequence.StandardKey.Find)
@@ -275,9 +279,33 @@ class SessionPane(QWidget):
                          "Gi1/0/4    Spare                 notconnect   1        auto\r\n"
                          "\r\n\x1b[32mlab-switch#\x1b[0m ")
             self.state.setText("DEMO • No connection")
-            self.main.store.finish_session(self.session_id, "Demo output")
+            if demo_end:
+                self.demo_end = demo_end
+                self.demo_line = 0
+                self.output_timer.timeout.connect(self.sample_output)
+                self.output_timer.start(500)
+            else:
+                self.main.store.finish_session(self.session_id, "Demo output")
         else:
             self.start()
+
+    def sample_output(self):
+        """A bounded stream for trying the two ends of a link in the disposable demo."""
+        if self.closed_record or self.recording_error:
+            self.output_timer.stop()
+            return
+        rows = range(self.demo_line, self.demo_line + 4)
+        data = "".join(f"{self.demo_end}-{number:04d}  link up   errors 0\r\n" for number in rows)
+        self.receive(("\r\n" if not self.demo_line else "") + data)
+        self.demo_line += 4
+        if self.demo_line >= 160:
+            self.output_timer.stop()
+            self.ended()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.select_button.setVisible(self.width() >= 525)
+        self.recording_label.setVisible(self.width() >= 730)
 
     def select_all(self):
         self.terminal.select_all()
@@ -285,12 +313,14 @@ class SessionPane(QWidget):
 
     def show_find(self):
         self.find_bar.show()
+        self.find_result.show()
         self.find_input.setFocus()
         self.find_input.selectAll()
 
     def hide_find(self):
         self.terminal.cancel_find()
         self.find_bar.hide()
+        self.find_result.hide()
         self.terminal.setFocus()
 
     def find_next(self, _checked=False, *, backwards=False):
@@ -363,6 +393,9 @@ class SessionPane(QWidget):
             self.recording_failed(str(exc))
 
     def status_changed(self, status):
+        # A queued status must never re-enable input after the user disconnects.
+        if not self._connection_requested and status != "Disconnected":
+            return
         self.state.setText(self.recording_error or status)
         if status != "Connected":
             self.state.setToolTip(literal(self.state.text()))
@@ -370,7 +403,8 @@ class SessionPane(QWidget):
             self.state.setToolTip(f"{self.host.address} • {self.host.baud_rate} baud • {self.host.serial_format}")
         else:
             self.state.setToolTip("")
-        self.terminal.set_connected(status.lower() == "connected")
+        self.terminal.set_connected(not self.recording_error and status.lower() == "connected")
+        self.indicate_focus(QApplication.focusWidget())
         if self.closed_record:
             return
         try:
@@ -382,9 +416,10 @@ class SessionPane(QWidget):
     def show_error(self, error):
         if self.closed_record:
             return
-        self.state.setText(error)
-        self.state.setToolTip(literal(error))
+        self.state.setText(self.recording_error or error)
+        self.state.setToolTip(literal(self.state.text()))
         self.terminal.set_connected(False)
+        self.indicate_focus(QApplication.focusWidget())
 
     def unknown_key(self, fingerprint, public_key):
         if self.closed_record or not self._connection_requested:
@@ -405,6 +440,9 @@ class SessionPane(QWidget):
             return
         self.drain_output()
         self.terminal.set_connected(False)
+        if self.state.text() == "Connected":
+            self.state.setText("Disconnected")
+        self.indicate_focus(QApplication.focusWidget())
         try:
             self.main.store.finish_session(self.session_id, self.state.text())
         except Exception as exc:
@@ -417,6 +455,8 @@ class SessionPane(QWidget):
         self.recording_error = "Recording failed: " + error
         self.disconnect()
         self.state.setText(self.recording_error)
+        self.state.setToolTip(literal(self.recording_error))
+        self.indicate_focus(QApplication.focusWidget())
         self.main.statusBar().showMessage("Session stopped because its recording could not be saved.")
 
     def disconnect(self):
@@ -425,6 +465,10 @@ class SessionPane(QWidget):
         if self.worker:
             self.worker.disconnect()
         self.terminal.set_connected(False)
+        if not self.recording_error and self.worker:
+            self.state.setText("Disconnected")
+            self.state.setToolTip("")
+        self.indicate_focus(QApplication.focusWidget())
 
     def reconnect(self):
         self.approval_reconnect_timer.stop()
@@ -437,6 +481,10 @@ class SessionPane(QWidget):
             self.recording_failed(str(exc))
             return
         self.recording_error = None
+        self.terminal.set_connected(False)
+        self.state.setText("Connecting")
+        self.state.setToolTip("")
+        self.indicate_focus(QApplication.focusWidget())
         self._connection_requested = True
         if self.worker and self.worker.isRunning():
             self.worker.reconnect()
@@ -476,6 +524,8 @@ class MainWindow(QMainWindow):
         self.known_hosts = TrustedKeys(workspace.settings.get("known_hosts", ""))
         self.jobs = []
         self.sessions = []
+        self.closing_workspace = False
+        watch_window(self)
         self.tftp_server = None
         self.remote_path = "."
         self.remote_host_id = None
@@ -513,6 +563,23 @@ class MainWindow(QMainWindow):
         new_action.triggered.connect(self.new_host)
         self.addAction(new_action)
         self.tftp_event.connect(self.tftp_log.appendPlainText)
+        self.show_saved_windows = not demo and restore_layout(self.session_area)
+        if self.show_saved_windows:
+            self.show_page(1)
+        elif not demo:
+            size = workspace.settings.get("window_size")
+            if isinstance(size, list) and len(size) == 2 and all(type(n) is int for n in size):
+                self.resize(max(1100, min(size[0], 3840)), max(720, min(size[1], 2160)))
+            page = workspace.settings.get("last_page")
+            if type(page) is int and 0 <= page < self.pages.count():
+                self.show_page(page)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.show_saved_windows:
+            self.show_saved_windows = False
+            for window in self.session_area.detached.values():
+                window.show()
 
     def show_settings(self):
         dialog = SettingsDialog(self, self.settings)
@@ -944,30 +1011,19 @@ class MainWindow(QMainWindow):
         self.refresh_hosts()
 
     def make_sessions_page(self):
-        layout = self.page("Terminal sessions")
-        self.session_tabs = QTabWidget()
-        self.session_tabs.setTabsClosable(True)
-        self.session_tabs.tabCloseRequested.connect(self.close_session)
-        self.session_empty = QFrame()
-        self.session_empty.setObjectName("panel")
-        empty = QVBoxLayout(self.session_empty)
-        empty.setSpacing(12)
-        empty.addStretch()
-        empty.addWidget(label("No open sessions", "section"), alignment=Qt.AlignCenter)
-        empty.addWidget(label("Choose an SSH, Telnet or serial device in the vault to connect.", "muted"), alignment=Qt.AlignCenter)
-        empty.addWidget(button("Open vault", lambda: self.show_page(0), True, glyph="vault"), alignment=Qt.AlignCenter)
-        empty.addStretch()
-        layout.addWidget(self.session_empty, 1)
-        layout.addWidget(self.session_tabs, 1)
-        self.session_tabs.hide()
-        self.session_tabs.currentChanged.connect(self.show_session_tabs)
+        area = self.session_area = SessionArea(self)
+        self.session_tabs = area.first
+        self.session_empty = area.empty
+        area.save_button = button("Save layout", lambda: change_layout(area))
+        area.save_button.setToolTip("Save these tabs and window positions. They reopen disconnected.")
+        area.forget_button = button("Forget layout", lambda: change_layout(area, clear=True))
+        area.forget_button.hide()
+        layout = self.page("Terminal sessions", actions=(area.swap_button, area.windows_button,
+                                                         area.forget_button, area.save_button))
+        layout.addWidget(area, 1)
         shortcuts = ("Select all: Cmd+A  ·  Find: Cmd+F  ·  Copy: Cmd+C  ·  Paste: Cmd+V" if sys.platform == "darwin" else
                      "Select all: Ctrl+A  ·  Find: Ctrl+F  ·  Copy: Ctrl+Shift+C  ·  Paste: Ctrl+Shift+V")
         layout.addWidget(label(shortcuts, "muted"))
-
-    def show_session_tabs(self, index):
-        self.session_empty.setVisible(index < 0)
-        self.session_tabs.setVisible(index >= 0)
 
     def serial_quick_connect(self):
         if self.demo:
@@ -992,23 +1048,35 @@ class MainWindow(QMainWindow):
             return
         self.open_terminal(host)
 
-    def open_terminal(self, host):
+    def open_terminal(self, host, *, placeholder=None):
+        if self.closing_workspace:
+            return
         try:
             pane = SessionPane(self, host)
-            self.sessions.append(pane)
-            index = self.session_tabs.addTab(pane, host.name)
-            if host.protocol == "serial":
-                self.session_tabs.setTabToolTip(index, f"{host.address} • {host.baud_rate} baud • {host.serial_format}")
-            self.session_tabs.setCurrentIndex(index)
-            self.show_page(1)
-            pane.terminal.setFocus()
         except Exception as exc:
             QMessageBox.warning(self, "Cannot start session", str(exc))
+            return
+        self.sessions.append(pane)
+        if placeholder is None:
+            self.session_area.insert(pane)
+            self.show_page(1)
+        else:
+            self.session_area.replace(placeholder, pane)
+        pane.focus_view()
 
     def close_session(self, index):
-        pane = self.session_tabs.widget(index)
+        self.close_pane(self.session_tabs.widget(index))
+
+    def close_pane(self, pane):
+        if pane is None or self.closing_workspace:
+            return
+        if isinstance(pane, Placeholder):
+            self.session_area.remove(pane)
+            return
         if pane.worker and pane.worker.isRunning():
-            if QMessageBox.question(self, "Close session", f"Disconnect {pane.host.name} and close this tab?") != QMessageBox.Yes:
+            if QMessageBox.question(pane.window(), "Close session",
+                                    literal(f"Disconnect and close this session?\n\n{pane.details}"),
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
         try:
             stopped = pane.stop_and_wait()
@@ -1019,9 +1087,8 @@ class MainWindow(QMainWindow):
         if not stopped:
             QMessageBox.warning(self, "Session is stopping", "The connection is still closing. Try again in a moment.")
             return
-        self.session_tabs.removeTab(index)
         self.sessions.remove(pane)
-        pane.deleteLater()
+        self.session_area.remove(pane)
 
     def close_unfinished(self, problem):
         """A recording that cannot be finished must not keep its tab or the window open for good."""
@@ -1923,6 +1990,15 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent):
         event.ignore()
+        if self.closing_workspace:
+            return
+        self.closing_workspace = True
+        try:
+            self.close_workspace(event)
+        finally:
+            self.closing_workspace = event.isAccepted()
+
+    def close_workspace(self, event):
         if self.jobs or self.file_queue.active:
             QMessageBox.information(self, "Transfer in progress", "Wait for the current file operation to finish before closing the workspace.")
             return
@@ -1950,6 +2026,7 @@ class MainWindow(QMainWindow):
                 close_anyway = True
         if self.tftp_server:
             self.tftp_server.stop()
+        self.session_area.shutdown()
         self.record_view.cancel_operation()
         self.cancel_archive_search()
         # Output is saved as it arrives, so a failure here loses nothing.
@@ -2128,17 +2205,15 @@ def run(app, args, handoff):
             demo_dir.cleanup()
         return 1
     if args.demo:
-        pane = SessionPane(window, workspace.hosts[0], demo=True)
-        window.sessions.append(pane)
-        window.session_tabs.addTab(pane, "Core switch • Demo")
+        for end, host in zip("AB", (workspace.hosts[0], workspace.hosts[3])):
+            sample = replace(host, name=f"{end} · {host.name}")
+            pane = SessionPane(window, sample, demo=True, demo_end=end)
+            window.sessions.append(pane)
+            window.session_area.insert(pane)
         window.show_page(args.page)
     else:
         if notice:
             notice.move_to(window)
-        size = workspace.settings.get("window_size", [1440, 900])
-        if isinstance(size, list) and len(size) == 2 and all(isinstance(n, int) for n in size):
-            window.resize(max(1100, min(size[0], 3840)), max(720, min(size[1], 2160)))
-        window.show_page(min(4, max(0, int(workspace.settings.get("last_page", 0)))))
     window.show()
     if not args.demo:
         prompts.unlocked(window)

@@ -2,6 +2,8 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
+**Version 0.8.0** adds two resizable groups of tabs, pop-out windows and an optional saved layout. A running session keeps its connection, encrypted recording, history, selection and Find when you move it. Tab numbers distinguish identical names, ampersands display correctly and the input marker follows keyboard focus. Saved layouts reopen disconnected.
+
 **Version 0.7.6** accepts SSH and Telnet requests from compatible versions of PiNT Desktop, protects open workspaces and existing transcript exports, rechecks import destinations and handles short or cancelled downloads. It also corrects terminal cursor replies, character repeats and wide text edits.
 
 **Version 0.7.5** protects newer workspace edits from an older window, checks recordings for missing rows during export and import, and applies the 20-second SSH agent timeout to the actual login requests.
@@ -10,10 +12,10 @@ PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Teln
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.7.6](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.7.6).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.8.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.0).
 
-- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.7.6-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.6/PiNT-Terminal-0.7.6-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows x64** · Download and run [PiNT-Terminal-0.7.6-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.7.6/PiNT-Terminal-0.7.6-Windows-x64.exe). This standalone executable includes Python and its runtime.
+- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.8.0-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.0/PiNT-Terminal-0.8.0-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows x64** · Download and run [PiNT-Terminal-0.8.0-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.0/PiNT-Terminal-0.8.0-Windows-x64.exe). This standalone executable includes Python and its runtime.
 
 The Windows executable is unsigned. The Mac app uses an ad hoc signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
@@ -48,6 +50,44 @@ For a disposable visual preview with example hosts and no automatic network conn
 ```sh
 python -m pint_terminal --demo
 ```
+
+## Compare two sessions in 0.8.0
+
+Open two SSH, Telnet or serial sessions. In **Terminal sessions**, choose **Split right** on the tab you want on the right. You can also right-click a tab. Drag the divider to resize the columns. Each side has its own tabs. Drag tabs to reorder them, use **Move left** or **Move right** to send one across, or **Swap sides** to exchange both groups. Moving or closing the last tab on one side collapses that side.
+
+Check the tab number, device address and connection state before typing. Hover over a shortened name or address for the full text. The highlighted **INPUT** badge and terminal border identify the connected keyboard target. **FOCUS** means a control, search field or disconnected view has focus. Click inside a connected terminal to type or paste. If no terminal has clear focus, PiNT sends no keyboard or clipboard input. It never broadcasts to both sessions. **Find** and selections stay with their session. In narrow panes, right-click for **Select all**. Widen a pane to see the end of a long earlier row. Find and copy can still reach it until the device rewrites that row.
+
+### Move a session to another display
+
+Choose **Pop out** and move the window to the other screen. **Dock back** or the window's close button returns the same session to its original group, or the remaining group if that side closed. Moving a session does not reconnect, resend commands or start a new recording. To end it, choose **Close session** and confirm disconnection. **Disconnect** leaves the tab and history open.
+
+The **Windows** menu in the main window can show or dock any separate window. Use **Dock all** if all your sessions are elsewhere. PiNT checks the available display area when a monitor disappears or its scale changes. **Lock & close** in the main window covers all sessions. Wait for any active file transfer to finish first. Cancelling the disconnect or workspace save prompt leaves the windows and connections in place. If the final recording update fails after you approve disconnection, cancelling keeps the windows open. Use **Reconnect** on any stopped sessions.
+
+| Action | macOS | Windows |
+| --- | --- | --- |
+| Split or move the current tab across | Cmd+Shift+M | Ctrl+Shift+M |
+| Focus the other column | Cmd+Shift+J | Ctrl+Shift+J |
+| Swap sides | Cmd+Shift+S | Ctrl+Shift+S |
+| Move the divider | Cmd+Shift+Left or Right | Ctrl+Shift+Left or Right |
+| Previous or next tab in this column | Cmd+Page Up or Page Down | Ctrl+Page Up or Page Down |
+| Pop out or dock back | Cmd+Shift+O | Ctrl+Shift+O |
+| Close the current session | Cmd+Shift+W | Ctrl+Shift+W |
+
+### Save an arrangement
+
+Choose **Save layout** to take a snapshot in the encrypted workspace. Save again to replace it. **Forget layout** removes the snapshot and leaves the current sessions alone. Without a snapshot, PiNT keeps the usual window size and last page.
+
+On the next unlock, PiNT restores the columns, tab order, selected tabs and window positions as disconnected placeholders. Check the displayed device and choose **Connect** on each one you want to use. PiNT reads the current saved device and uses the usual SSH host key checks. A removed device or one-off quick connection, including a Desktop request, gets an unavailable slot. Open it again from the vault or make another quick connection.
+
+The layout contains device references and positions only. It excludes credentials, terminal output, typed commands and search text. Encrypted workspace backups include the snapshot. To keep imported layouts manageable, a saved layout can contain up to 128 tabs per side and 32 separate windows.
+
+### Try it without hardware
+
+Run `python -m pint_terminal --demo --page 1` from the project environment. The disposable demo opens two tabs and generates 160 numbered lines at each end over about 20 seconds.
+
+1. Choose **Split right** on B and watch the A and B counters advance independently.
+2. Choose **Pop out** on B, resize the window, then choose **Dock back**. With just A left, B returns to the same tab strip. Choose **Split right** to see both again.
+3. Find `B-0007` in B. Select A and find `A-0007`. Check both transcripts under **Recordings** once the counters reach 0159. The demo has no live input or network connection.
 
 ## Open from PiNT Desktop in 0.7.6
 
@@ -117,7 +157,7 @@ Search is literal and case-insensitive. PiNT reads encrypted recordings in batch
 ## Included
 
 - A searchable vault of groups and devices, with SSH, Telnet, Serial, FTP and SFTP profiles and tags. Each group can store a standard username, password and SSH key path for network devices.
-- Multiple terminal tabs with ANSI colour, cursor movement, alternate screens, keyboard input, selection, copy and paste.
+- Two groups of terminal tabs and separate windows with ANSI colour, cursor movement, alternate screens, keyboard input, selection, copy and paste.
 - Disk-backed terminal scrollback with no fixed historical row limit. Only the active screen and visible historical rows are kept by the renderer. Available disk space is the practical limit.
 - Encrypted output recordings which remain readable after disconnecting or restarting the application. Raw transcripts can be exported explicitly.
 - Select all and Find in terminal sessions and recordings, using Cmd+A/Cmd+F on macOS or Ctrl+A/Ctrl+F on Windows. Search covers terminal scrollback or the complete selected recording, with Previous/Next and wrapping navigation.
@@ -136,7 +176,7 @@ Search is literal and case-insensitive. PiNT reads encrypted recordings in batch
 4. Revisit completed output under **Recordings**. It is paginated by received chunks; the readable view interprets backspaces, carriage returns and line-editing controls, and hides formatting/control strings. Export retains the original text stream and control sequences.
 5. Use **Export workspace** to create a `.pintbundle`. Import it on another device using the same passphrase.
 
-Use **Lock & close** to disconnect, save and close the application. Reopening requires the workspace passphrase. Window size and the selected section are restored. If the workspace cannot be saved, for example because its drive was removed, you can save a copy of your devices and settings elsewhere or close anyway. Saved profiles move between devices; live network connections and remote shell processes do not migrate.
+Use **Lock & close** to disconnect, save and close the application. Reopening requires the workspace passphrase. PiNT restores the window size and selected section unless you saved a terminal layout. If the workspace cannot be saved, for example because its drive was removed, you can save a copy of your devices and settings elsewhere or close anyway. Saved profiles move between devices; live network connections and remote shell processes do not migrate.
 
 Use **Find** to search literal text without matching case. Enter finds the next match, Shift+Enter the previous match and Esc closes the search bar. Terminal search matches within rendered rows, including disk-backed history; alternate-screen applications search their current screen. Physical Ctrl+A and Ctrl+F on macOS remain available to the remote shell. Option types the characters on your Mac keyboard layout, such as `#` on a UK keyboard, rather than acting as Meta. **Select all** includes the full terminal buffer or the entire selected recording. A line that wrapped at the window edge is copied as one line. Recording copy produces readable text across every page; **Export raw transcript** preserves the original control sequences. Search and recording copy run incrementally and can be cancelled; copying an entire transcript still requires enough memory for the clipboard text.
 
@@ -180,7 +220,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 - The recording reader is a paged CLI transcript, not a full-screen or timed replay. Page boundaries may repeat the unfinished line as context. Opening a late search match in a very large recording can take a few seconds while earlier control state is reconstructed. Pages already passed then open quickly. New recordings save the terminal width, so commands that wrapped at the window edge read correctly. Recordings made with 0.7.1 or earlier have no saved width, so long commands in them can look garbled. Preview lines are bounded to 16,384 display columns and 64 code points per cell. Longer lines are split and marked, or cut short and marked in recordings with no saved width. Raw output remains intact. Find and Copy use this readable representation. Retention controls and recording deletion remain pending.
 - Reconnect creates a fresh remote session. It cannot restore a lost shell process; use a remote multiplexer when that is required. Telnet cannot reliably distinguish logout from a device closing the connection, so PiNT treats both as the end of the session. It does the same when the connection resets while you are typing and the device is responding. Automatic reconnect covers lost connections and is a per-profile choice.
 - Serial profiles depend on the operating system exposing a serial port. Tests use virtual or simulated ports. Physical USB adapters and specific appliances still need hardware checks.
-- SSH MFA prompts, encrypted private-key passphrase prompts, a shared identity/keychain UI, jump hosts, forwarding, snippets and split panes are pending.
+- SSH MFA prompts, encrypted private-key passphrase prompts, a shared identity/keychain UI, jump hosts, forwarding and snippets are pending.
 - The queue runs serially and is not saved across launches. If a login is refused, the files still waiting are cancelled. New batch downloads use a hard link to prevent replacing a file created during transfer. On volumes without hard-link support, use single-file Save As. Remote rename/delete UI, recursive transfers, resumable transfers and FTPS are pending. SFTP operations time out after 120 seconds without progress; FTP sockets have a 30-second timeout. Cancelled uploads may leave an incomplete remote file.
 - TFTP currently supports octet-mode downloads with 512-byte blocks, retries and concurrent clients. It has no upload mode or negotiated block-size support. Serving a LAN requires selecting its interface address and allowing appropriate UDP traffic. The app does not request elevation for UDP 69.
 - Automatic vault locking, passphrase rotation, editing one workspace from two computers at once and signed installers are pending.
@@ -191,7 +231,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.7.6 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.8.0 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.

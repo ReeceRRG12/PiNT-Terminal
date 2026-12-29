@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 import telnetlib3
 from PySide6 import QtGui
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QPushButton
 
 from pint_terminal.app import GroupDialog, HostDialog, MainWindow, SessionPane, ask_password
@@ -62,6 +62,7 @@ def window(qt_app, notices, ui_workspace, tmp_path, monkeypatch):
         main.close()
     qt_app.processEvents()
     main.deleteLater()
+    qt_app.sendPostedEvents(main, QEvent.DeferredDelete)
     qt_app.processEvents()
 
 
@@ -1075,6 +1076,8 @@ async def test_saved_serial_console_round_trip(window, ui_workspace, qt_app, not
         ui_workspace.save()
         window.refresh_hosts()
         window.select_vault_item(host.id, "host")
+        window.show()
+        window.activateWindow()
         window.connect_selected()
         assert not notices
         pane = window.session_tabs.currentWidget()
@@ -1086,6 +1089,7 @@ async def test_saved_serial_console_round_trip(window, ui_workspace, qt_app, not
             data = f"\x1b[5n{prompt}\r\n"
             assert os.write(master, data.encode()) == len(data.encode())
             await pump_until(qt_app, lambda: prompt in "\n".join(pane.terminal.screen.display))
+            pane.terminal.setFocus()
             QTest.keyClicks(pane.terminal, command)
             QTest.keyClick(pane.terminal, Qt.Key_Return)
             received = bytearray()

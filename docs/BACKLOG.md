@@ -4,6 +4,8 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.8.0 includes split tabs, pop-outs and optional encrypted layout snapshots. Check physical keyboard routing, system clipboard, display unplugging, mixed scaling and window restoration on macOS and Windows. Check light and dark themes with several sessions sharing the same device name. See the [session guide](../README.md#compare-two-sessions-in-080).
+
 Version 0.7.6 accepts SSH and Telnet requests for confirmation. Check both packaged apps together once a compatible PiNT Desktop is available. Verify that the original window comes forward, a locked workspace keeps the latest request and the correct device is offered at sites with overlapping addresses.
 
 This version also protects open workspace files and preserves earlier transcripts and downloads on error. It rechecks import destinations, catches short FTP transfers and corrects cursor replies, character repeats after reset and editing wide text. The source build instructions and packaged notices now match the version.
@@ -19,7 +21,7 @@ Version 0.7.2 fixes 32 bugs from a second full code review. They cover connectio
 Smaller faults from that review are still open:
 
 - **Transfers** · FTP servers without MLSD that answer 550 or 450 for an empty folder, which then cannot be opened or uploaded to. **Save As** asks about replacement again if the queue was busy. Approving a host key from the queue marks that file as failed. Downloads are saved with private permissions, so a replaced script is no longer executable.
-- **Navigation** · Local **Back** stays on a folder that has been deleted. A mouse wheel over a form can change its values. An `&` is missing from tab names.
+- **Navigation** · Local **Back** stays on a folder that has been deleted. A mouse wheel over a form can change its values.
 - **Device form** · Switching between SSH and SFTP resets a custom port.
 - **Terminal** · Line-drawing characters, and device control strings shown as text. The cursor controls `CSI s`, `CSI u` and `ESC E`, so some scripts repeat a progress line instead of updating it. **Find** and double-click do not follow a line that wrapped.
 - **Recordings** · A session interrupted by a crash keeps its last status, such as "Connected". The viewer cannot show the rest of a recording after a damaged part. If the file's index is damaged, the viewer can miss the end of a recording without saying so, although an export includes it. A window title that is cut short by a lost connection, or cancelled part-way, can hide the output that follows it in the readable view. A progress line wider than the window appears there once for each time it was redrawn, as on screen. A long command typed in ksh can be split, because ksh sends an ordinary line break at some window edges.
@@ -57,7 +59,7 @@ Version 0.2.0 includes the group/device vault, shared group credentials and devi
 - Filter the archive by device and date, stream clean text exports; retention/delete controls; timed terminal replay. Search within a complete selected recording and copying its readable transcript are implemented in 0.4.0.
 - Reusable credential identities across groups and key management; encrypted key passphrases; keyboard-interactive authentication; explicit host-key management. Group defaults and per-device overrides are implemented in the current source.
 - SSH jump hosts and tunnels; local/remote/dynamic port forwarding.
-- Saved tab arrangements, split panes and snippets.
+- Snippets.
 - Recursive transfers, queue persistence and resume, remote rename/delete and FTPS.
 - TFTP uploads, opt-in overwrite policy and negotiated options if needed by target devices.
 - Optional vault idle lock, passphrase changes and safe concurrent workspace editing. A second copy on the same computer is refused in the current source.

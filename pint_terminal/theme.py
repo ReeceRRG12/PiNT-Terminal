@@ -126,7 +126,7 @@ def stylesheet(t: Theme):
     QMenu::item {{ padding: 8px 16px; }}
     QMenu::item:selected {{ background: {t.selection}; }}
     QPlainTextEdit, QTextEdit#releaseNotes {{ background: {t.console}; border: 1px solid {t.border}; border-radius: 9px; padding: 10px; }}
-    QAbstractScrollArea#terminal {{ background: {t.console}; border: 0; }}
+    QAbstractScrollArea#terminal {{ background: {t.console}; border: 2px solid {t.console}; }}
     QTableWidget, QTreeWidget {{ background: {t.panel}; alternate-background-color: {t.panel};
         border: 1px solid {t.border}; border-radius: 10px; gridline-color: {t.border};
         selection-background-color: {t.selection}; selection-color: {t.text}; outline: 0; }}
@@ -150,6 +150,14 @@ def stylesheet(t: Theme):
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
     QSplitter::handle {{ background: transparent; }}
+    QSplitter#sessions::handle {{ background: {t.border}; border: 3px solid {t.window}; }}
+    QSplitter#sessions::handle:hover {{ background: {t.accent}; }}
+    QPushButton#compact {{ padding: 4px 7px; border-radius: 6px; font-size: 12px; }}
+    QLabel#sessionBadge {{ color: {t.muted}; background: {t.raised}; font-size: 12px;
+                          font-weight: 700; border-radius: 5px; padding: 5px; }}
+    QLabel#sessionBadge[active="true"] {{ color: {t.on_accent}; background: {t.accent}; }}
+    QAbstractScrollArea#terminal:focus {{ border: 2px solid {t.accent}; }}
+    QLabel#sessionAddress {{ font-size: 13px; min-height: 34px; }}
     QProgressBar {{ border: 0; border-radius: 4px; background: {t.raised}; height: 8px; }}
     QProgressBar::chunk {{ border-radius: 4px; background: {t.accent}; }}
     QStatusBar {{ background: {t.sidebar}; color: {t.muted}; font-size: 12px; border-top: 1px solid {t.border}; padding: 3px 10px; }}

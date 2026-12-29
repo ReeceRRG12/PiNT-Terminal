@@ -1,5 +1,16 @@
 # Platform acceptance
 
+## 0.8.0 session layout checks
+
+On 29 December 2026 the macOS offscreen suite passed **723 tests and 58 subtests** with two Windows-only skips for alternate data streams. The 22 new session, layout and window geometry checks also passed at simulated 125% scaling. Geometry checks covered 100%, 125%, 150% and 200%.
+
+- **Session continuity** · Controlled SSH and Telnet workers streamed 160 numbered rows each. Both transcripts matched after reopening the encrypted database. Split, swap, pop-out, resize, dock and pending output kept the same workers, terminal widgets and session IDs. A simulated serial session reconnected in a separate window without replaying input.
+- **Keyboard and displays** · Offscreen Qt events checked tab clicks, shortcuts, keyboard focus, composition, paste, Find and selection. Checked narrow controls across all four colour schemes. Simulated missing screens, changed available space and display scale. The [disposable demo](../README.md#try-it-without-hardware) also ran with real timers, completing both numbered streams.
+- **Workspace** · A restored encrypted bundle reopened disconnected, with no new recordings. Checked missing, one-off and edited devices, failed saves, invalid layouts and an encrypted backup round trip through the tagged 0.7.6 storage code. Existing Desktop confirmation and SSH host verification checks passed.
+- **Closing** · Checked a simulated active transfer, cancelled close, unsaved changes, recording write and finalisation failures, explicit session closure and locking with several windows. A separate offscreen app run with both sessions detached exited normally on **Lock & close**.
+
+See the [0.8.0 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.0) for platform and package results. Physical displays, hot unplugging, native clipboard and keyboard layouts, live equipment and packaged Desktop integration still need testing for this version. The main window retains its 1100 × 720 minimum. A smaller display may clip the bottom or right edge.
+
 ## 0.7.6 quick connect, file handling and terminal checks
 
 On 27 December 2026 the Apple Silicon Mac suite passed **694 tests and 58 subtests** with two Windows-only skips. The focused checks on Windows 11 ARM64 using x64 Python passed **72 tests** with one Unix-only skip.

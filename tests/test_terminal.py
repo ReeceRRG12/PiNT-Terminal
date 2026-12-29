@@ -73,6 +73,13 @@ class TerminalTests(unittest.TestCase):
         self.store.close()
         self.directory.cleanup()
 
+    def focus_terminal(self):
+        self.widget.show()
+        self.widget.activateWindow()
+        self.widget.setFocus()
+        self.app.processEvents()
+        self.assertTrue(self.widget.accepts_input())
+
     def test_thousands_of_rows_survive_and_render_only_a_page(self):
         self.widget.screen.resize(lines=4, columns=24)
         for number in range(12_000):
@@ -172,6 +179,7 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.app.clipboard().text(), expected)
 
     def test_select_all_and_find_shortcuts_do_not_send_remote_input(self):
+        self.focus_terminal()
         emitted, requests = [], []
         self.widget.set_connected(True)
         self.widget.input_ready.connect(emitted.append)
@@ -290,6 +298,7 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.widget.selected_text(), "first")
 
     def test_input_and_bracketed_paste_only_when_connected(self):
+        self.focus_terminal()
         emitted = []
         self.widget.input_ready.connect(emitted.append)
         event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier, "a")
@@ -317,6 +326,7 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(key(Qt.Key.Key_Backspace), "\x7f")
 
     def test_windows_altgr_printable_keys_reach_the_session_unchanged(self):
+        self.focus_terminal()
         emitted = []
         self.widget.input_ready.connect(emitted.append)
         self.widget.set_connected(True)
@@ -393,6 +403,56 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.widget.screen.cursor.y, 1)
         self.assertEqual(line_text(self.store.read_lines("session", 0, 1)[0]), "one")
 
+    def test_view_resize_keeps_pending_find_cursor_and_complete_rows(self):
+        terminal = self.widget
+        terminal.resize(900, 300)
+        self.focus_terminal()
+        text = "A" * 40 + "界 last"
+        terminal.feed(text)
+        cursor = terminal.screen.cursor.x
+        terminal.find_text("last")
+        terminal.resize(260, 230)
+        self.assertLess(terminal.screen.columns, 40)
+        self.finish_find()
+        self.assertEqual(terminal.selected_text(), "last")
+        terminal.resize(900, 300)
+        self.assertEqual(terminal.screen.cursor.x, cursor)
+        self.assertEqual(terminal.selected_text(), "last")
+        self.assertEqual(self.screen_text(), text)
+        terminal.resize(260, 200)
+        terminal.feed(" part two\r\n" + "next\r\n" * 24)
+        self.assertEqual(terminal.selected_text(), "last")
+        terminal.select_all()
+        self.assertEqual(terminal.selected_text().splitlines(), [text + " part two"] + ["next"] * 24)
+
+    def test_edit_at_smaller_width_cannot_bring_back_hidden_output(self):
+        terminal = self.widget
+        terminal.resize(900, 300)
+        self.focus_terminal()
+        text = "A" * 40 + "old text"
+        terminal.feed(text + "\r\n" + text)
+        terminal.resize(260, 200)
+        terminal.feed("\r\x1b[2Knew text")
+        terminal.resize(900, 300)
+        self.assertEqual(self.screen_text(), text + "\nnew text")
+
+    def test_view_uses_current_cell_metrics_after_font_and_scale_change(self):
+        terminal = self.widget
+        self.focus_terminal()
+        terminal.feed("remember")
+        terminal.select_all()
+        sizes = []
+        terminal.resized.connect(lambda columns, rows: sizes.append((columns, rows)))
+        previous = terminal.screen.columns
+        font = terminal.font()
+        font.setPointSize(19)
+        terminal.setFont(font)
+        self.app.sendEvent(terminal, QEvent(QEvent.Type.DevicePixelRatioChange))
+        self.app.processEvents()
+        self.assertLess(terminal.screen.columns, previous)
+        self.assertEqual(sizes[-1], (terminal.screen.columns, terminal.screen.lines))
+        self.assertEqual(terminal.selected_text(), "remember")
+
     def test_resize_during_alternate_screen_preserves_original_normal_rows(self):
         self.widget.screen.resize(lines=5, columns=20)
         self.widget.feed("one\r\ntwo\r\nthree\r\nfour\r\nfive")
@@ -461,6 +521,7 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(errors, [], repr(sequence))
 
     def test_pasted_text_cannot_end_a_bracketed_paste(self):
+        self.focus_terminal()
         emitted = []
         self.widget.input_ready.connect(emitted.append)
         self.widget.set_connected(True)
@@ -480,6 +541,7 @@ class TerminalTests(unittest.TestCase):
         emitted = []
         self.widget.input_ready.connect(emitted.append)
         self.widget.resize(500, 250)
+        self.focus_terminal()
         self.widget.feed("row\r\n" * 400)
         self.widget.set_connected(True)
         self.app.clipboard().setText("paste")
