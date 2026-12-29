@@ -71,7 +71,10 @@ def test_save_layout_and_restore_encrypted_bundle_without_connections(lab, tmp_p
     area.first.tabBar().moveTab(0, 1)
     area.swap_sides()
     popup = area.pop_out(e)
-    popup.setGeometry(25, 54, 540, 360)
+    # Offscreen font metrics can raise the minimum width of the session controls.
+    app.processEvents()
+    rect = [25, 54, max(540, popup.minimumWidth()), 360]
+    popup.setGeometry(*rect)
     app.processEvents()
     area.splitter.setSizes([365, 452])
     area.second.setCurrentIndex(0)
@@ -83,7 +86,7 @@ def test_save_layout_and_restore_encrypted_bundle_without_connections(lab, tmp_p
         {"tabs": [b.profile_id, c.profile_id], "current": 0},
         {"tabs": [d.profile_id, a.profile_id], "current": 1},
     ]
-    assert data["windows"] == [{"profile": e.profile_id, "side": 1, "index": 2, "rect": [25, 54, 540, 360]}]
+    assert data["windows"] == [{"profile": e.profile_id, "side": 1, "index": 2, "rect": rect}]
     assert data["main"][2:] == [1100, 720] and data["widths"][0] < data["widths"][1]
     assert all(secret not in json.dumps(data) for secret in (
         "private", "192.0.2", "Sample device", "COM7", a.session_id, "password", "username", "key_path"))
@@ -107,7 +110,7 @@ def test_save_layout_and_restore_encrypted_bundle_without_connections(lab, tmp_p
     placeholder, = area.detached
     popup = area.detached[placeholder]
     assert popup.isVisible() and popup.screen().availableGeometry().contains(popup.frameGeometry())
-    assert popup.geometry().getRect() == (25, 54, 540, 360)
+    assert popup.geometry().getRect() == tuple(rect)
     assert isinstance(placeholder, Placeholder) and not hasattr(placeholder, "worker")
     placeholder.action.click()
     app.processEvents()

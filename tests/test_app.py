@@ -296,7 +296,10 @@ def test_connection_failure_reason_stays_visible_and_is_recorded(pane, window, q
     assert pane.state.text() == "Connected" and pane.state.toolTip() == ""
 
 
-def test_message_from_a_device_is_only_ever_text(pane):
+def test_message_from_a_device_is_only_ever_text(pane, window, qt_app):
+    # Leave room for the literal tag even with Qt's wide offscreen fallback glyphs.
+    window.resize(1600, 720)
+    qt_app.processEvents()
     # As HTML, this would fetch a file from an address the device chose.
     message = 'Session ended: <img src="//192.0.2.1/logo.png">  &amp;\n' + "x" * 30000
     started = time.process_time()
