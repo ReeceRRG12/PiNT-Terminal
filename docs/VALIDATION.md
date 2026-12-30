@@ -1,15 +1,16 @@
 # PiNT Terminal validation and reporting
 
-## Validation matrix for 0.8.2
+## Validation matrix for 0.8.3
 
-Every row covers version 0.8.2. The checks ran on commit [d7368be](https://github.com/ReeceRRG12/PiNT-Terminal/commit/d7368be0f09c3cc6719f309d077eff46af12dee4), which has the same app code, tests and package files as the release. Dates are in UTC. The [release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.2) record the final package checks. Test links describe what was exercised.
+Every row covers version 0.8.3. The checks ran on commit [a89039b](https://github.com/ReeceRRG12/PiNT-Terminal/commit/a89039b916295fb6e5a0b7763d9d5a77f11b91e5), which has the same app code, tests and package files as the release. Dates are in UTC. The [release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.3) record the final package checks. Test links describe what was exercised.
 
 | Test date | Platform and device | Protocol or scope | Status | Result and evidence |
 | --- | --- | --- | --- | --- |
-| 2026-12-30 | macOS 27.3, Apple Silicon | Offscreen Qt and local DMG | synthetic/offline | 762 tests and 64 subtests passed, two Windows skips. The session, layout, geometry and terminal checks passed at simulated 125%. The copied app opened five demo pages. [Acceptance notes](PLATFORM_ACCEPTANCE.md#082-regression-checks) |
-| 2026-12-30 | macOS 27.3, Apple Silicon, on screen | Source run with sample sessions, no connection | synthetic/offline | A narrowed pane showed nothing past its last column at 2x scaling, live or scrolled back. A first-connection question opened over its session's separate window, which stayed open until the question was answered. Quitting with the question open closed the app normally. |
-| 2026-12-30 | Windows Server 2025 x64, hosted runner | Source suite with test fixtures | synthetic/offline | 753 tests and 64 subtests passed, 11 skipped. [Windows run](https://github.com/ReeceRRG12/PiNT-Terminal/actions/runs/52834482266) |
-| 2026-12-30 | Windows Server 2025 x64, hosted runner | Standalone EXE and native forms | hosted package test | Five isolated demo pages opened in the EXE. Native forms passed at 125% scaling. [Package checks](../scripts/verify_windows_release.py) |
+| 2026-12-30 | macOS 27.3, Apple Silicon | Offscreen Qt and local DMG | synthetic/offline | 816 tests and 64 subtests passed, two Windows skips. The session, layout, geometry and terminal checks passed at simulated 125%. The copied app opened five demo pages. [Acceptance notes](PLATFORM_ACCEPTANCE.md#083-regression-checks) |
+| 2026-12-30 | macOS 27.3, Apple Silicon, on screen | Source run with sample sessions, no connection | synthetic/offline | The question before pasting several lines and its setting displayed correctly in one colour scheme. All four were checked off screen. |
+| 2026-12-30 | macOS 27.3, Apple Silicon, loopback servers | SSH, SFTP and Telnet | synthetic/offline | A changed type of host key was shown before it was replaced and no password was sent first. OpenSSH, a paused SSH agent, another SSH library and 300 Telnet logouts passed. [Host key tests](../tests/test_host_key_replacement.py) |
+| 2026-12-30 | Windows Server 2025 x64, hosted runner | Source suite with test fixtures | synthetic/offline | 807 tests and 64 subtests passed, 11 skipped. [Windows run](https://github.com/ReeceRRG12/PiNT-Terminal/actions/runs/52849747138) |
+| 2026-12-30 | Windows Server 2025 x64, hosted runner | Standalone EXE and native forms | hosted package test | Five isolated demo pages opened in the EXE. Native forms and the question before pasting several lines passed at 125% scaling. [Package checks](../scripts/verify_windows_release.py) |
 | 2026-12-30 | Mac and Windows, simulated peers | SSH, Telnet, serial | synthetic/offline | SSH and Telnet each retained 160 numbered lines in one encrypted recording through split, pop-out, resize and dock. Detached serial reconnect did not replay input. [Session tests](../tests/test_session_moves.py) |
 | 2026-12-30 | Mac and Windows, local test servers | SSH, Telnet, FTP, SFTP, TFTP | synthetic/offline | Checked [host keys and negotiation](../tests/test_transport.py), [file round trips](../tests/test_transfers.py) and [read-only TFTP](../tests/test_tftp.py). |
 | 2026-12-30 | Mac and Windows, sample workspaces | SSH and Telnet handoff, layouts | synthetic/offline | [Desktop requests](../tests/test_desktop_open.py) required confirmation. [Restored layouts](../tests/test_session_layout.py) opened disconnected. |
@@ -19,7 +20,7 @@ Every row covers version 0.8.2. The checks ran on commit [d7368be](https://githu
 
 ## Field evidence needed
 
-No **physical user-confirmed** result is recorded for 0.8.2. Keep earlier results against the version actually tested. A failed test is useful evidence too.
+No **physical user-confirmed** result is recorded for 0.8.3. Keep earlier results against the version actually tested. A failed test is useful evidence too.
 
 Use the [field test checklist](FIELD_TEST_CHECKLIST.md) to identify what you tried. Copy the [results template](FIELD_TEST_CHECKLIST.md#results-template) to record the setup, expected and observed behaviour, and a sanitised source reference. Mark missing details as unknown.
 
@@ -38,7 +39,7 @@ Use the [field test checklist](FIELD_TEST_CHECKLIST.md) to identify what you tri
 
 Use these conventions for a separate, sanitised support summary. Keep existing transcript and workspace formats unchanged.
 
-| Observed in 0.8.2 | Recommended reporting |
+| Observed in 0.8.3 | Recommended reporting |
 | --- | --- |
 | [Search and recordings](../pint_terminal/app.py) use Device and Host. Started and Modified display local seconds without a visible offset. [Recording events](../pint_terminal/recordings.py) store UTC milliseconds. | Use Device consistently. Include app version, OS, protocol, source and ISO 8601 time with UTC offset. Distinguish the local event clock from remote file time. Leave unknown times unknown. |
 | [Remote listings](../pint_terminal/transfers.py) can turn missing sizes into 0 B. [Queue progress](../pint_terminal/transfer_queue.py) shows completion even without a known total. Length checks need a positive size. | Reserve 0 B for known empty files. Use Unknown otherwise. Give sizes in B, KiB or MiB. Report measured rates only, with direction, interval and B/s or bit/s. Serial baud is a line setting. |

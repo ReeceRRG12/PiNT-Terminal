@@ -12,7 +12,7 @@ On 30 December 2026 the full macOS offscreen suite passed **816 tests and 64 sub
 - **Interrupted export** · Killing the app part way through left a part-file, which the next launch deleted.
 - **Downloads** · Marked on the Mac's own disk and on a FAT32 disk image. A disk that refuses the mark did not stop the download.
 
-See the [validation matrix](VALIDATION.md) and [0.8.3 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.3) for package evidence and outstanding field checks.
+The hosted Windows x64 suite passed **807 tests and 64 subtests** with 11 skips. Native Windows checks at 125% scaling pasted several lines from the Windows clipboard, which were sent only after approval. See the [validation matrix](VALIDATION.md) and [0.8.3 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.3) for package evidence and outstanding field checks.
 
 ## 0.8.2 regression checks
 
