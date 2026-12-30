@@ -218,7 +218,7 @@ class SessionPane(SessionView):
         self.output_timer.timeout.connect(self.drain_output)
         self.output_timer.start()
         layout = self.body
-        controls = QHBoxLayout()
+        controls = self.controls = QHBoxLayout()
         controls.setContentsMargins(8, 5, 8, 5)
         controls.setSpacing(6)
         self.state = StatusLabel("Ready")
@@ -226,9 +226,14 @@ class SessionPane(SessionView):
         controls.addWidget(self.state, 1)
         self.recording_label = label("●  Encrypted recording", "eyebrow")
         self.select_button = button("Select all", self.select_all, kind="compact")
+        # Optional controls must not hold a pop-out at its previous minimum
+        # width and prevent the resize that would hide them.
+        self.recording_label.setMinimumWidth(1)
+        self.select_button.setMinimumWidth(1)
         controls.addWidget(self.recording_label)
         controls.addWidget(self.select_button)
-        controls.addWidget(button("Find…", self.show_find, kind="compact"))
+        self.find_button = button("Find…", self.show_find, kind="compact")
+        controls.addWidget(self.find_button)
         self.reconnect_button = button("Reconnect", self.reconnect, kind="compact")
         self.disconnect_button = button("Disconnect", self.disconnect, kind="compact")
         controls.addWidget(self.reconnect_button)
@@ -311,8 +316,14 @@ class SessionPane(SessionView):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.select_button.setVisible(self.width() >= 525)
-        self.recording_label.setVisible(self.width() >= 730)
+        # Use the platform's actual font metrics, including the recording glyph.
+        margins = self.controls.contentsMargins()
+        needed = margins.left() + margins.right() + self.state.sizeHint().width()
+        for control in (self.find_button, self.reconnect_button, self.disconnect_button,
+                        self.select_button, self.recording_label):
+            needed += self.controls.spacing() + control.sizeHint().width()
+            if control in (self.select_button, self.recording_label):
+                control.setVisible(self.width() >= needed)
 
     def select_all(self):
         self.terminal.select_all()

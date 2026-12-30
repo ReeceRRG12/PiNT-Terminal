@@ -9,7 +9,9 @@ The full macOS offscreen run on 29 December 2026 passed **750 tests and 58 subte
 - **Separate windows** · Checked cancelled and accepted application Quit, Dock all after restoring a collapsed group, initial placement in a small work area and simulated Windows Ctrl+Shift+N alongside ordinary Ctrl+N.
 - **Saved logins** · Restored tabs and Desktop confirmation distinguished duplicate SSH accounts, rejected stale account choices and used updated passwords. Indistinguishable choices required a vault review.
 
-See the [0.8.1 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.1) for package and Windows results. Physical keyboard and clipboard tests, mixed-scale monitor moves and unplugging, real equipment and a packaged Desktop handoff remain outstanding.
+On 30 December the Windows runs exposed a pop-out that stayed 876 pixels wide in an 800-pixel work area. Optional controls now use the space needed for the current font. A second regression case simulates a wide recording label and checks the window frame and Disconnect button.
+
+See the [0.8.1 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.1) for the final suite, package and Windows results. Physical keyboard and clipboard tests, mixed-scale monitor moves and unplugging, real equipment and a packaged Desktop handoff remain outstanding.
 
 ## 0.8.0 session layout checks
 

@@ -73,7 +73,8 @@ def test_dock_all_after_restore_appends_collapsed_group_in_original_order(lab, s
     assert [tabs.widget(i).name for i in range(tabs.count())] == list("AEBCD")
 
 
-def test_new_popout_fits_work_area_on_first_show(lab):
+@pytest.mark.parametrize("wide_label", [False, True])
+def test_new_popout_fits_work_area_on_first_show(lab, wide_label):
     app, open_window = lab
     window = open_window()
     available = window.screen().availableGeometry()
@@ -82,9 +83,17 @@ def test_new_popout_fits_work_area_on_first_show(lab):
     app.processEvents()
     pane, = window.sessions
     assert pane.width() > available.width()
+    if wide_label:
+        # Reproduce wide platform glyphs even on systems with compact fonts.
+        glyph = max(1, pane.recording_label.fontMetrics().horizontalAdvance("W"))
+        pane.recording_label.setText("W" * (available.width() // glyph + 1))
+        app.processEvents()
     popup = window.session_area.pop_out(pane)
     app.processEvents()
     assert available.contains(popup.frameGeometry())
+    assert pane.disconnect_button.isVisible() and pane.rect().contains(pane.disconnect_button.geometry())
+    if wide_label:
+        assert pane.recording_label.isHidden()
 
 
 def test_windows_new_device_shortcut_cannot_send_to_popout(lab, monkeypatch):
