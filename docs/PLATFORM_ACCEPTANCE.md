@@ -10,6 +10,8 @@ On 30 December 2026 the full macOS offscreen suite passed **758 tests and 64 sub
 - **Restored logins** · A second login with another port or username no longer blocked a waiting tab. A changed account and an indistinguishable login were still refused.
 - **Memory** · Sessions listed in the Windows menu were released after closing.
 
+The hosted Windows x64 suite passed **749 tests and 64 subtests** with 11 skips. See the [validation matrix](VALIDATION.md) and [0.8.2 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.2) for package evidence and outstanding field checks.
+
 ## 0.8.1 regression checks
 
 The initial full macOS offscreen run on 29 December 2026 passed **750 tests and 58 subtests** in 139.08 seconds. Two tests require Windows alternate data streams and were skipped. The focused run passed 107 tests and 58 subtests. Both runs used isolated workspaces and synthetic equipment.
@@ -21,7 +23,7 @@ The initial full macOS offscreen run on 29 December 2026 passed **750 tests and 
 
 On 30 December the Windows runs exposed a pop-out that stayed 876 pixels wide in an 800-pixel work area. Optional controls now use the space needed for the current font. A second regression case simulates a wide recording label and checks the window frame and Disconnect button.
 
-With the extra case, the final macOS run on 30 December passed **751 tests and 58 subtests** with two skips. The hosted Windows x64 suite passed **742 tests and 58 subtests** with 11 skips. See the [validation matrix](VALIDATION.md) and [0.8.1 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.1) for package evidence and outstanding field checks.
+With the extra case, the final macOS run on 30 December passed **751 tests and 58 subtests** with two skips. The hosted Windows x64 suite passed **742 tests and 58 subtests** with 11 skips. See the [0.8.1 validation matrix](https://github.com/ReeceRRG12/PiNT-Terminal/blob/aa1bef7b0a069c364aa18d121680733ac5cb0ebe/docs/VALIDATION.md) and [0.8.1 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.1) for package evidence and outstanding field checks.
 
 ## 0.8.0 session layout checks
 
