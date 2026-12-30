@@ -279,3 +279,5 @@ The native shell uses [Qt for Python](https://doc.qt.io/qtforpython-6/). Network
 PiNT Terminal is available under the [MIT Licence](LICENSE). You can use, modify and redistribute it, including commercially. Keep the copyright and licence notices with any copy or substantial portion of the software.
 
 Third-party components retain their own licences. The source and packaged downloads include the [third-party notices](third_party/README.md).
+
+[Buy me a PiNT](https://ko-fi.com/pinetworktools)
