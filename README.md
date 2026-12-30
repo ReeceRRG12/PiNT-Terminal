@@ -240,9 +240,11 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 
 PiNT is an actively developed, open-source toolkit for network engineers. Your reports help us improve Terminal’s reliability and check how it works on real equipment.
 
+If you suspect a security vulnerability, **[report it privately on GitHub](https://github.com/ReeceRRG12/PiNT-Terminal/security/advisories/new)**. Keep the details out of public issues.
+
 Use [GitHub Issues](https://github.com/ReeceRRG12/PiNT-Terminal/issues) to report a bug, share sanitised field-test results or offer constructive feedback. Include the Terminal version, operating system, device model and connection type where relevant. For bugs, give the steps to reproduce the problem, what you expected and what happened instead.
 
-Keep credentials, secrets, client and network identifiers, raw transcripts and sensitive captures out of reports. Do not post suspected vulnerabilities publicly.
+Keep credentials, secrets, client and network identifiers, raw transcripts and sensitive captures out of reports.
 
 ## Verify and package
 
