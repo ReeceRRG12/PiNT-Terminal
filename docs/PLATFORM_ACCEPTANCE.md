@@ -2,7 +2,7 @@
 
 ## 0.8.1 regression checks
 
-The full macOS offscreen run on 29 December 2026 passed **750 tests and 58 subtests** in 139.08 seconds. Two tests require Windows alternate data streams and were skipped. The focused run passed 107 tests and 58 subtests. Both runs used isolated workspaces and synthetic equipment.
+The initial full macOS offscreen run on 29 December 2026 passed **750 tests and 58 subtests** in 139.08 seconds. Two tests require Windows alternate data streams and were skipped. The focused run passed 107 tests and 58 subtests. Both runs used isolated workspaces and synthetic equipment.
 
 - **Reconnect and recording** · Delayed Qt notifications and repeated reconnects left one worker. Clipboard reads and terminal replies could not cross a connection change. A write failure just before close remained visible. Saving a workspace copy or choosing to close it did not dismiss warnings for incomplete recordings.
 - **Resizing** · Checked a progress line queued before a split, style changes while narrow and selection and Find on a shrinking alternate screen. The split and dock check compared both 160-line streams with their reopened encrypted recordings.
@@ -11,7 +11,7 @@ The full macOS offscreen run on 29 December 2026 passed **750 tests and 58 subte
 
 On 30 December the Windows runs exposed a pop-out that stayed 876 pixels wide in an 800-pixel work area. Optional controls now use the space needed for the current font. A second regression case simulates a wide recording label and checks the window frame and Disconnect button.
 
-See the [0.8.1 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.1) for the final suite, package and Windows results. Physical keyboard and clipboard tests, mixed-scale monitor moves and unplugging, real equipment and a packaged Desktop handoff remain outstanding.
+With the extra case, the final macOS run on 30 December passed **751 tests and 58 subtests** with two skips. The hosted Windows x64 suite passed **742 tests and 58 subtests** with 11 skips. See the [validation matrix](VALIDATION.md) and [0.8.1 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.1) for package evidence and outstanding field checks.
 
 ## 0.8.0 session layout checks
 
