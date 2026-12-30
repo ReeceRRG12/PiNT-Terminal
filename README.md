@@ -244,6 +244,8 @@ If you suspect a security vulnerability, **[report it privately on GitHub](https
 
 Use [GitHub Issues](https://github.com/ReeceRRG12/PiNT-Terminal/issues) to report a bug, share sanitised field-test results or offer constructive feedback. Include the Terminal version, operating system, device model and connection type where relevant. For bugs, give the steps to reproduce the problem, what you expected and what happened instead.
 
+The [validation matrix](docs/VALIDATION.md) shows what we’ve tested and where we still need field reports. Use the [field test checklist](docs/FIELD_TEST_CHECKLIST.md) and copy the [results template](docs/FIELD_TEST_CHECKLIST.md#results-template) to record what you observed with the version you used.
+
 Keep credentials, secrets, client and network identifiers, raw transcripts and sensitive captures out of reports.
 
 ## Verify and package
