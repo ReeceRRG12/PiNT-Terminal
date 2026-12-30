@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pint_terminal.app import MainWindow, SessionWorker
 from pint_terminal.models import Host
@@ -147,6 +147,30 @@ def test_windows_new_device_shortcut_cannot_send_to_popout(lab, monkeypatch):
     assert not sent
     QTest.keyClick(pane.terminal, Qt.Key_N, Qt.ControlModifier)
     assert sent == ["\x0e"]
+
+
+@pytest.mark.parametrize("leave", ["close", "dock back", "dock all"])
+def test_dialog_over_the_main_window_does_not_stop_docking(lab, leave):
+    app, open_window = lab
+    window = open_window()
+    window.open_terminal(window.workspace.hosts[0])
+    pane, = window.sessions
+    area = window.session_area
+    popout = area.pop_out(pane)
+    # Update details block the main window and leave separate windows usable.
+    update = QDialog(window)
+    update.open()
+    app.processEvents()
+    assert QApplication.activeModalWidget() is update
+    if leave == "close":
+        assert popout.close()
+    elif leave == "dock back":
+        pane.pop_button.click()
+    else:
+        area.dock_all()
+    assert not area.detached and pane.window() is window
+    update.reject()
+    app.processEvents()
 
 
 def test_window_stays_while_a_question_is_open_over_it(tmp_path):

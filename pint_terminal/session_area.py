@@ -5,7 +5,7 @@ from itertools import count
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QSizePolicy,
+    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QSizePolicy,
     QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -419,8 +419,10 @@ class SessionArea(QWidget):
         return window
 
     def dock(self, pane, *, fallback_start=None):
+        if pane not in self.detached or self.main.closing_workspace:
+            return False
         # Qt deletes a question along with its window, so keep the window until it is answered.
-        if pane not in self.detached or self.main.closing_workspace or QApplication.activeModalWidget():
+        if any(question.isVisible() for question in self.detached[pane].findChildren(QDialog)):
             return False
         window = self.take_window(pane)
         target = window.origin if window.origin.count() else self.surviving_group()
