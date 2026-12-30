@@ -15,10 +15,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 import telnetlib3
 from PySide6 import QtGui
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QPushButton
 
-from pint_terminal.app import GroupDialog, HostDialog, MainWindow, SessionPane, ask_password
+from pint_terminal.app import EXPORT_KEY, GroupDialog, HostDialog, MainWindow, SessionPane, ask_password
 from pint_terminal.transport import SessionWorker, _HostKeyClient, _match_known_hosts, trust_host_key
 from pint_terminal.models import Group, Host
 from pint_terminal.recordings import RecordingError, RecordStore
@@ -920,14 +920,102 @@ def test_failed_export_is_reported(window, notices, monkeypatch, tmp_path):
 def test_pasted_line_break_is_left_out_of_a_new_passphrase(qt_app, monkeypatch, tmp_path):
     answers = []
     monkeypatch.setattr(QInputDialog, "getText", lambda *_: (answers.pop(0), True))
-    answers[:] = ["pasted passphrase\n", "pasted passphrase"]
-    assert ask_password(None, "New workspace", True) == "pasted passphrase"
+    answers[:] = ["kettle orbit mango\n", "kettle orbit mango"]
+    assert ask_password(None, "New workspace", True) == "kettle orbit mango"
     answers[:] = ["elevenchars\n", "elevenchars\n"]
     with pytest.raises(ValueError, match="at least 12"):
         ask_password(None, "New workspace", True)
-    answers[:] = ["pasted passphrase", "pasted passphrases"]
+    answers[:] = ["kettle orbit mango", "kettle orbit mangoes"]
     with pytest.raises(ValueError, match="do not match"):
         ask_password(None, "New workspace", True)
+
+
+@pytest.mark.parametrize("text", [
+    "aaaaaaaaaaaa", "password1234", "P@ssw0rd2026!", "123456789012", "abcabcabcabc", "qwertyuiop12", "adminadmin12",
+    "Welcome12345", "PiNT Terminal", "cisco cisco cisco", "a1a1a1a1a1a1", "            ", "Letmein!!!!!!!!", "0987654321qwerty",
+    "1qaz2wsx3edc", "Summer2026!!"])
+def test_easily_guessed_passphrase_is_refused(qt_app, monkeypatch, text):
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_: (text, True))
+    with pytest.raises(ValueError, match="easy to guess"):
+        ask_password(None, "New workspace", True)
+    # A workspace that already has one must still open.
+    assert ask_password(None, "Unlock workspace") == text
+
+
+@pytest.mark.parametrize("text", ["integration passphrase", "kettle orbit mango", "x7Kp2mQ9vLw4", "9f1c-4b7e-20d8", "Tuesday-otters-1987",
+                                  "пять зелёных чайников", "山田太郎の青い自転車と猫"])
+def test_reasonable_passphrase_is_accepted(qt_app, monkeypatch, text):
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_: (text, True))
+    assert ask_password(None, "New workspace", True) == text
+
+
+def shown(text):
+    document = QtGui.QTextDocument()
+    document.setHtml(text) if QtGui.Qt.mightBeRichText(text) else document.setPlainText(text)
+    return document.toPlainText()
+
+
+def test_names_are_never_shown_as_html(window, ui_workspace, notices, monkeypatch, tmp_path):
+    name, address = '<img src="file:///picture.png">Core & <b>edge</b>', "<img/src='file:///picture.png'>"
+    questions = []
+    monkeypatch.setattr(QMessageBox, "question", lambda _parent, _title, text, *_: questions.append(shown(text)) or QMessageBox.No)
+    host = Host(name=name, address=address, group=name)
+    ui_workspace.groups[:] = [Group(name)]
+    ui_workspace.hosts[:] = [host]
+    window.refresh_hosts()
+    group_row = window.host_tree.topLevelItem(0)
+    tips = [group_row.toolTip(0), group_row.child(0).toolTip(0), group_row.child(0).toolTip(1)]
+    assert [shown(tip) for tip in tips] == [f"{name}: select to edit shared credentials", f"{name}\nCustom credentials", address]
+    window.select_vault_item(host.id, "host")
+    window.delete_host()
+    window.confirm_key(host, "SHA256:synthetic", "")
+    ui_workspace.hosts.clear()
+    window.refresh_hosts()
+    window.select_vault_item(name, "group")
+    window.delete_group()
+    assert name in questions[0] and f"{address}:22" in questions[1] and name in questions[2] and len(questions) == 3
+    session = window.store.start_session(host)
+    window.store.append_output(session, "synthetic")
+    with window.store.transaction():
+        window.store._connection.execute("UPDATE outputs SET payload=? WHERE session_id=?", (b"x" * 40, session))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(tmp_path / "moved.pintbundle"), ""))
+    window.export_workspace()
+    assert notices[-1][0] == "Damaged recordings left out" and name in shown(notices[-1][1])
+
+
+def test_unfinished_transcript_is_cleared_at_the_next_launch(qt_app, notices, ui_workspace, monkeypatch, tmp_path):
+    settings = QSettings(str(tmp_path / "user.ini"), QSettings.IniFormat)
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(exports / "session.log"), ""))
+    first = MainWindow(ui_workspace, settings=settings)
+    session = first.store.start_session(ui_workspace.hosts[0])
+    first.store.append_output(session, "synthetic secret")
+    first.show_page(2)
+    read, left = first.store.read_output, []
+
+    def stopped_part_way(*args):
+        folder, = exports.iterdir()
+        left.append((folder, QSettings(settings.fileName(), QSettings.IniFormat).value(EXPORT_KEY)))
+        return read(*args)
+    monkeypatch.setattr(first.store, "read_output", stopped_part_way)
+    first.export_record()
+    assert left == [(left[0][0], str(left[0][0]))]
+    assert list(exports.iterdir()) == [exports / "session.log"] and not settings.contains(EXPORT_KEY)
+    first.close()
+
+    # Leave what a crash would, beside a folder that is not PiNT's.
+    folder, other = left[0][0], exports / "accounts"
+    for place in (folder, other):
+        place.mkdir()
+        (place / "tmpabcdefgh").write_text("part of a transcript")
+    for noted, kept in ((folder, [other, exports / "session.log"]), (other, [other, exports / "session.log"]),
+                        (exports / ".pint-missing", [other, exports / "session.log"])):
+        settings.setValue(EXPORT_KEY, str(noted))
+        window = MainWindow(ui_workspace, settings=settings)
+        window.close()
+        assert sorted(exports.iterdir()) == kept and not settings.contains(EXPORT_KEY)
+    assert (other / "tmpabcdefgh").exists()
 
 
 def test_recordings_render_edits_and_pager_cleanup_without_changing_raw_data(window, ui_workspace, qt_app, monkeypatch, tmp_path):

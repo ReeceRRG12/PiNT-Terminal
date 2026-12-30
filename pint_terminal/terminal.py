@@ -642,6 +642,7 @@ class TerminalWidget(QAbstractScrollArea):
         self._history_count = store.line_count(session_id)
         self._connected = False
         self._connection_epoch = 0
+        self.confirm_paste = lambda _text: True
         self._selection_start = self._selection_end = None
         self._unclipped_cursor = None
         self._top_line = 0
@@ -1024,12 +1025,12 @@ class TerminalWidget(QAbstractScrollArea):
         # A platform clipboard request can process events while waiting for its owner.
         if not text or epoch != self._connection_epoch or not self._connected or not self.accepts_input():
             return
-        if self.screen.bracketed_paste:
-            # Clipboard text must not be able to end the paste and run as input.
-            text = re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
-            text = "\x1b[200~" + text + "\x1b[201~"
-        else:
-            text = text.replace("\n", "\r")
+        # Clipboard text must not be able to end the paste, press Ctrl+C or run as input.
+        text = re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
+        if "\n" in text.strip() and not self.screen.bracketed_paste:
+            if not self.confirm_paste(text) or epoch != self._connection_epoch or not self._connected:
+                return
+        text = "\x1b[200~" + text + "\x1b[201~" if self.screen.bracketed_paste else text.replace("\n", "\r")
         self.scroll_to_line(self._logical_maximum)
         self.input_ready.emit(text)
 

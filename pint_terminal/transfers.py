@@ -11,12 +11,14 @@ import socket
 import stat
 import sys
 import tempfile
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
 import asyncssh
 
 from .transport import UnknownHostKey, ChangedHostKey, LoginRefused, connect_ssh, error_text
+from .update_storage import mark_download
 
 
 # UTF-8 for remote names, with a private character for each byte that isn't.
@@ -375,6 +377,9 @@ class TransferClient:
                 flags = os.lstat(file.name).st_flags
                 if flags & stat.UF_HIDDEN:
                     os.chflags(file.name, flags & ~stat.UF_HIDDEN, follow_symlinks=False)
+            # Some disks, such as a USB stick for a switch, cannot hold the mark.
+            with suppress(OSError):
+                mark_download(Path(file.name))
             # Cancellation can arrive while the last buffer is being flushed.
             self._check_cancelled()
             if overwrite:

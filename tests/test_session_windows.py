@@ -9,11 +9,12 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from pint_terminal.app import MainWindow, SessionWorker
+from pint_terminal.appearance import PASTE_KEY, SettingsDialog
 from pint_terminal.models import Host
 from pint_terminal.session_layout import Placeholder
 from pint_terminal.transport import ChangedHostKey
@@ -76,6 +77,51 @@ def test_session_prompts_open_over_the_window_showing_it(lab, monkeypatch):
     monkeypatch.setattr("pint_terminal.app.SessionPane", lambda *_: (_ for _ in ()).throw(OSError("Synthetic failure")))
     restored.action.click()
     assert parents == [popout]
+
+
+@pytest.mark.parametrize("separate", [False, True])
+def test_paste_question_stays_with_its_session_and_can_be_switched_off(lab, monkeypatch, separate):
+    app, open_window = lab
+    window = open_window()
+    window.open_terminal(window.workspace.hosts[0])
+    pane, = window.sessions
+    owner = window.session_area.pop_out(pane) if separate else window
+    sent, questions = [], []
+    monkeypatch.setattr(pane.worker, "send", sent.append)
+    monkeypatch.setattr(pane.terminal, "accepts_input", lambda: True)
+    app.clipboard().setText("show version\nreload\n")
+
+    def paste(button, *, remember=False, during=lambda: None):
+        def answer():
+            prompt = QApplication.activeModalWidget()
+            questions.append(prompt)
+            assert prompt.parentWidget() is owner and prompt.defaultButton() is prompt.button(QMessageBox.Cancel)
+            assert prompt.text() == "Paste 2 lines into A?" and prompt.detailedText() == "show version\nreload\n"
+            prompt.checkBox().setChecked(remember)
+            during()
+            if button:
+                next(b for b in prompt.buttons() if b.text().replace("&", "") == button).click()
+            closed.append(not prompt.isVisible())
+            prompt.reject()
+        closed = []
+        QTimer.singleShot(0, answer)
+        pane.terminal.paste()
+        app.processEvents()
+        return closed == [True]
+
+    assert paste("Cancel", remember=True) and sent == [] and window.settings.value(PASTE_KEY) is None
+    # The question goes with the connection it was about.
+    assert paste(None, during=lambda: pane.worker.status.emit("Reconnecting")) and sent == []
+    pane.worker.status.emit("Connected")
+    assert paste("Paste") and sent == ["show version\rreload\r"]
+    assert paste("Paste", remember=True) and len(sent) == 2 and len(questions) == 4
+    pane.terminal.paste()
+    assert len(sent) == 3 and window.settings.value(PASTE_KEY, type=bool) is False
+    dialog = SettingsDialog(window, window.settings)
+    assert not dialog.ask_paste.isChecked()
+    dialog.ask_paste.click()
+    assert window.settings.value(PASTE_KEY, type=bool) is True
+    assert paste("Cancel") and len(sent) == 3
 
 
 @pytest.mark.parametrize("swap", [False, True])

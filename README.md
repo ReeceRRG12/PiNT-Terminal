@@ -2,13 +2,17 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
-**Version 0.8.2** fixes five faults in narrowed panes, separate windows and restored sessions.
+**Version 0.8.3** asks about a host key that has changed type, checks before pasting several lines and fixes five smaller issues from a security review.
 
-- Long lines no longer show stray characters past the right edge of a narrowed pane, including when you scroll back. Selecting across several lines still copies them in full.
-- A host key question opens over the window showing that session, which stays open until you answer. The warning that a restored session cannot start opens there too.
-- A restored tab still connects after you add another login for the same device. Logins that look identical still need different names in the vault.
-- Output that arrives while a pane changes width keeps the scroll region set by a full-screen program.
-- Closing a session that was listed in the **Windows** menu now frees its memory.
+- If a switch is replaced and its SSH host key is now a different type, such as Ed25519 instead of RSA, PiNT shows the saved and new fingerprints. Before, it kept retrying and never asked.
+- PiNT asks before pasting several lines at an ordinary prompt and removes control characters from pasted text. **Don't ask again** or **Settings** turns the question off.
+- A new workspace needs a passphrase that is not easily guessed. Existing workspaces still open.
+- Device and group names always appear as plain text, even if they contain HTML.
+- If PiNT is stopped part way through a transcript export, the next launch deletes the unencrypted part-file.
+- FTP and SFTP downloads are marked as coming from another computer, so macOS or Windows can warn you before opening them.
+- Saved passwords are left out if a profile is printed while debugging the app.
+
+**Version 0.8.2** fixes five faults in narrowed panes, separate windows and restored sessions. Long lines stay inside a narrowed pane, a host key question opens over the window showing that session, and a restored tab still connects after you add another login for the same device. Output that arrives while a pane changes width keeps its scroll region, and closing a session frees its memory.
 
 **Version 0.8.1** fixes 11 issues with session handling, window layout and saved logins. Repeated reconnects keep one worker, and a delayed paste or terminal reply cannot pass to a new connection. Each incomplete recording gets its own warning. Cancelling Quit keeps separate windows in place, new windows fit the available display area and **Dock all** keeps tab order. Pending output uses its original width, and restored sessions distinguish matching SSH logins and recheck the account before connecting.
 
@@ -22,10 +26,10 @@ PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Teln
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.8.2](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.2).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.8.3](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.3).
 
-- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.8.2-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.2/PiNT-Terminal-0.8.2-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows x64** · Download and run [PiNT-Terminal-0.8.2-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.2/PiNT-Terminal-0.8.2-Windows-x64.exe). This standalone executable includes Python and its runtime.
+- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.8.3-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.3/PiNT-Terminal-0.8.3-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows x64** · Download and run [PiNT-Terminal-0.8.3-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.3/PiNT-Terminal-0.8.3-Windows-x64.exe). This standalone executable includes Python and its runtime.
 
 The Windows executable is unsigned. The Mac app uses an ad hoc signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
@@ -65,7 +69,7 @@ python -m pint_terminal --demo
 
 Open two SSH, Telnet or serial sessions. In **Terminal sessions**, choose **Split right** on the tab you want on the right. You can also right-click a tab. Drag the divider to resize the columns. Each side has its own tabs. Drag tabs to reorder them, use **Move left** or **Move right** to send one across, or **Swap sides** to exchange both groups. Moving or closing the last tab on one side collapses that side.
 
-Check the tab number, device address and connection state before typing. Hover over a shortened name or address for the full text. The highlighted **INPUT** badge and terminal border identify the connected keyboard target. **FOCUS** means a control, search field or disconnected view has focus. Click inside a connected terminal to type or paste. If no terminal has clear focus, PiNT sends no keyboard or clipboard input. It never broadcasts to both sessions. **Find** and selections stay with their session. In narrow panes, right-click for **Select all**. Widen a pane to see the end of a long earlier row. Find and copy can still reach it until the device rewrites that row.
+Check the tab number, device address and connection state before typing. Hover over a shortened name or address for the full text. The highlighted **INPUT** badge and terminal border identify the connected keyboard target. **FOCUS** means a control, search field or disconnected view has focus. Click inside a connected terminal to type or paste. If no terminal has clear focus, PiNT sends no keyboard or clipboard input. It never broadcasts to both sessions. Before pasting several lines at an ordinary prompt, PiNT asks first, because each line can run as it arrives. **Show Details** lists them. **Find** and selections stay with their session. In narrow panes, right-click for **Select all**. Widen a pane to see the end of a long earlier row. Find and copy can still reach it until the device rewrites that row.
 
 ### Move a session to another display
 
@@ -148,13 +152,13 @@ Reconnect is manual because a port name can be reassigned. Check the adapter bef
 
 ## Appearance and navigation in 0.5.0
 
-Open **Settings** at the foot of the sidebar, or press **Cmd+,** on macOS or **Ctrl+,** on Windows. Pick **PiNT Midnight**, **Iris**, **Ember** or **Daylight** to update the interface and open terminals immediately. **Reduce motion** switches off the moving navigation marker and animated vault expansion. Where Qt provides a system preference, PiNT uses it until you make a choice.
+Open **Settings** at the foot of the sidebar, or press **Cmd+,** on macOS or **Ctrl+,** on Windows. Pick **PiNT Midnight**, **Iris**, **Ember** or **Daylight** to update the interface and open terminals immediately. **Reduce motion** switches off the moving navigation marker and animated vault expansion. **Ask before pasting several lines** turns that question off or back on. Where Qt provides a system preference, PiNT uses it until you make a choice.
 
 These preferences stay on this computer and apply across workspaces. Demo changes last only until you quit.
 
 In **File transfer**, each pane has its own **Back** button. It revisits folders you successfully opened, including folders reached by typing a path. **Up** goes to the parent of the remote folder. Changing the device clears its browsing history.
 
-On a successful FTP or SFTP download, PiNT goes to the folder you chose in the save dialog and selects the file. Use **Show in Finder** on macOS or **Show in Explorer** on Windows to locate it. **Open file** opens a selected local file with its default application. Nothing opens automatically. Only open files you trust. A name beginning with a dot can still be hidden in Finder.
+On a successful FTP or SFTP download, PiNT goes to the folder you chose in the save dialog and selects the file. Use **Show in Finder** on macOS or **Show in Explorer** on Windows to locate it. **Open file** opens a selected local file with its default application. Nothing opens automatically. PiNT marks each download as coming from another computer, so macOS or Windows can warn you before opening it. Some disks cannot hold the mark. Only open files you trust. A name beginning with a dot can still be hidden in Finder.
 
 ### Queue multiple files
 
@@ -184,7 +188,7 @@ Search is literal and case-insensitive. PiNT reads encrypted recordings in batch
 
 ## First use
 
-1. Create an encrypted workspace and choose a passphrase of at least 12 characters.
+1. Create an encrypted workspace and choose a passphrase of at least 12 characters. Four or more unrelated words work well. PiNT refuses common choices, such as `password` followed by numbers.
 2. For a one-off console use **Serial quick connect**. To save a device, choose **New group** for a site or project, then **Add device to group**. Choose the protocol and enter the network or serial details.
 3. New network devices select **Use group credentials**. To override the defaults, edit the device and choose **Custom credentials**. Select a device and connect. For the first SSH/SFTP connection, verify the fingerprint before approving its key. Telnet and serial login remain interactive.
 4. Revisit completed output under **Recordings**. It is paginated by received chunks; the readable view interprets backspaces, carriage returns and line-editing controls, and hides formatting/control strings. Export retains the original text stream and control sequences.
@@ -202,7 +206,7 @@ Group credentials apply as a complete set, including blank fields. Custom creden
 
 To view a saved password, open **Edit group** for shared credentials or **Edit device** for custom credentials, then choose **Show** beside the password. Choose **Hide** to mask it again. Closing the form masks the password; revealing it does not change its value.
 
-When a switch's SSH host key changes, PiNT displays the saved and new fingerprints. Verify the new fingerprint before choosing **Replace key**. **Cancel** preserves the saved key and leaves the connection blocked. Approval saves the replacement in the encrypted workspace before reconnecting the terminal. For SFTP, connect again after approval to retry the file operation. The prompt supports PiNT's individual host entries; imported shared patterns or authority trust require separate management and remain blocked.
+When a switch's SSH host key changes, even to a different type of key, PiNT displays the saved and new fingerprints. Verify the new fingerprint before choosing **Replace key**. **Cancel** preserves the saved key and leaves the connection blocked. Approval saves the replacement in the encrypted workspace before reconnecting the terminal. For SFTP, connect again after approval to retry the file operation. The prompt supports PiNT's individual host entries; imported shared patterns or authority trust require separate management and remain blocked.
 
 Older workspaces open with their existing device credentials preserved as **Custom credentials**. Select **Use group credentials** for devices that should share the defaults. On first save, the app keeps an encrypted copy of the original vault before upgrading its format. Upgraded workspaces and their exports require version 0.2.0 or a later compatible release; published 0.1.1 cannot open them. Recordings retain their existing format.
 
@@ -225,7 +229,7 @@ PiNT checks each recording for unreadable data and gaps in the sequence of outpu
 
 Private key files are referenced by path and are not embedded in exports. Re-select them on another device or use its SSH agent. Trusted keys are encrypted in the workspace and are only held in memory while the app is open.
 
-Typed input is not recorded separately. Any text echoed by the remote device, including a password or secret which it prints, is part of the recording. Raw transcript exports are deliberately unencrypted. PiNT writes each transcript in a private temporary folder beside the destination and replaces the destination only when the export succeeds. Telnet, FTP and TFTP do not encrypt network traffic.
+Typed input is not recorded separately. Any text echoed by the remote device, including a password or secret which it prints, is part of the recording. Raw transcript exports are deliberately unencrypted. PiNT writes each transcript in a private temporary folder beside the destination and replaces the destination only when the export succeeds. If PiNT is stopped part way through, the next launch deletes that folder. Telnet, FTP and TFTP do not encrypt network traffic.
 
 ## Current limits
 
@@ -257,7 +261,7 @@ Keep credentials, secrets, client and network identifiers, raw transcripts and s
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.8.2 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.8.3 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.

@@ -4,6 +4,8 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.8.3 fixes seven findings from a security review of 0.8.2. A device whose SSH host key has changed type now gets the usual old and new key question. PiNT refuses easily guessed new passphrases, asks before pasting several lines, shows names as plain text everywhere, clears an interrupted transcript export at the next launch, marks downloads and keeps passwords out of printed profiles. On Windows, check the paste question at 125% scaling and the mark on a downloaded file. Replace a real switch with one that uses another type of host key.
+
 Version 0.8.2 fixes five faults found by reviewing 0.7.5 to 0.8.1. On macOS and Windows, check that nothing shows past the right edge of a narrowed terminal, a full-screen program still scrolls in the right place after a pane gets narrower or wider and a host key question opens over the separate window that needs it. Try a restored tab after adding a second SSH login for the same device.
 
 Version 0.8.1 addresses the 11 session review findings. Check rapid reconnects, pasting across reconnect, cancelling Quit with several windows, small displays, Dock all and Windows Ctrl+Shift+N on native systems. Try duplicate SSH profiles through packaged Desktop and Terminal. Keep test accounts separate from live devices.

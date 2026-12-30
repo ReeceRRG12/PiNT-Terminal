@@ -14,6 +14,9 @@ from .shell import button, divider, label
 from .update_ui import LAUNCH_KEY, UpdateDialog, checks_enabled
 
 
+PASTE_KEY = "terminal/askBeforePaste"
+
+
 def saved_theme(settings):
     value = settings.value("appearance/theme", DEFAULT_THEME)
     return value if isinstance(value, str) and value in THEMES else DEFAULT_THEME
@@ -116,6 +119,12 @@ class SettingsDialog(QDialog):
         self.reduce_motion.toggled.connect(self.change_motion)
         layout.addWidget(self.reduce_motion)
         layout.addWidget(divider())
+        layout.addWidget(label("Terminal sessions", "section"))
+        self.ask_paste = QCheckBox("Ask before pasting several lines")
+        self.ask_paste.setChecked(parent.ask_before_paste)
+        self.ask_paste.toggled.connect(self.change_paste)
+        layout.addWidget(self.ask_paste)
+        layout.addWidget(divider())
         updates = QHBoxLayout()
         updates.addWidget(label("Software updates", "section"))
         updates.addStretch()
@@ -136,6 +145,11 @@ class SettingsDialog(QDialog):
         done.clicked.connect(self.accept)
         controls.addWidget(done)
         layout.addLayout(controls)
+
+    def change_paste(self, checked):
+        self.parent().ask_before_paste = checked
+        if self.settings:
+            self.settings.setValue(PASTE_KEY, checked)
 
     def change_checks(self, checked):
         if self.settings is not None:

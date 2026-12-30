@@ -429,6 +429,45 @@ def native_updates(window, app):
     app.processEvents()
 
 
+def native_paste(window, app, host):
+    """Several lines from the Windows clipboard are sent only after approval."""
+    from unittest.mock import patch
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+    from pint_terminal.app import SessionPane
+
+    pane = SessionPane(window, host, demo=True)
+    sent, errors = [], []
+    pane.terminal.input_ready.connect(sent.append)
+    pane.terminal.set_connected(True)
+    app.clipboard().setText("show version\r\nshow clock\r\n")
+
+    def paste(answer):
+        def respond():
+            prompt = app.activeModalWidget()
+            try:
+                assert isinstance(prompt, QMessageBox) and prompt.text() == f"Paste 2 lines into {host.name}?"
+                assert prompt.defaultButton() == prompt.button(QMessageBox.Cancel)
+                assert prompt.screen().availableGeometry().contains(prompt.frameGeometry())
+                assert prompt.grab().save(str(EVIDENCE / "paste-question.png"))
+                next(button for button in prompt.buttons() if button.text().replace("&", "") == answer).click()
+            except Exception as exc:
+                errors.append(exc)
+                if prompt:
+                    prompt.reject()
+        QTimer.singleShot(300, respond)
+        with patch.object(pane.terminal, "accepts_input", lambda: True):
+            pane.terminal.paste()
+        assert not errors, errors
+
+    paste("Cancel")
+    assert not sent
+    paste("Paste")
+    assert sent == ["show version\rshow clock\r"]
+    assert pane.stop_and_wait()
+    pane.deleteLater()
+
+
 def native_ui():
     import asyncssh
     from PySide6.QtCore import QTimer
@@ -492,6 +531,7 @@ def native_ui():
         assert not window.confirm_changed_key(host, change)
         assert not errors, errors
         assert captured and window.known_hosts.read_bytes() == previous
+        native_paste(window, app, host)
         native_v040(window, app, folder)
         native_v050(window, app, folder)
         native_v060(app, folder)

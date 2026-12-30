@@ -100,9 +100,10 @@ def network(tmp_path, monkeypatch):
     monkeypatch.setattr(updates, "QNetworkAccessManager", Network)
     monkeypatch.setattr(releases, "_target", lambda: ("macOS-arm64.dmg", "macOS · Apple Silicon"))
     monkeypatch.setattr(update_ui, "download_directory", lambda: tmp_path)
-    monkeypatch.setattr(update_storage, "_mark_download", lambda path: None)
+    monkeypatch.setattr(update_storage, "mark_download", lambda path: None)
     window = QMainWindow()
     window.reduce_motion = False
+    window.ask_before_paste = True
     window.update_notice = None
     window.show()
     yield app, window, replies

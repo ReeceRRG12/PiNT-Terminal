@@ -1,5 +1,19 @@
 # Platform acceptance
 
+## 0.8.3 regression checks
+
+On 30 December 2026 the full macOS offscreen suite passed **816 tests and 64 subtests** with two skips for Windows alternate data streams. The session, layout, geometry and terminal checks also passed at simulated 125% scaling. New tests for each fix failed on 0.8.2. All runs used isolated workspaces and synthetic equipment.
+
+- **Changed type of host key** · Local servers changed from RSA to Ed25519, ECDSA and DSA, and from Ed25519 to RSA. SSH and SFTP each asked once, sent no password and connected only after approval. There was no question for a server that still had its saved key, even with other types beside it. A plain key from a server with a trusted authority stayed blocked.
+- **SSH and Telnet on loopback** · Repeated the checks against OpenSSH, including servers limited to older algorithms, a paused SSH agent, another SSH library and 300 Telnet logouts.
+- **Pasting** · Checked one line, several lines, a refused question, a connection lost while the question was open, control characters and shells that accept pasted text as one block. The question stayed with docked and separate windows and was readable in all four colour schemes.
+- **Passphrases** · Refused 16 common patterns. It also refused about 0.3% of 40,000 random 12-character passphrases.
+- **Names** · Tooltips and questions showed HTML in device names, group names and addresses as plain text.
+- **Interrupted export** · Killing the app part way through left a part-file, which the next launch deleted.
+- **Downloads** · Marked on the Mac's own disk and on a FAT32 disk image. A disk that refuses the mark did not stop the download.
+
+See the [validation matrix](VALIDATION.md) and [0.8.3 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.3) for package evidence and outstanding field checks.
+
 ## 0.8.2 regression checks
 
 On 30 December 2026 the full macOS offscreen suite passed **762 tests and 64 subtests** with two skips for Windows alternate data streams. The session, layout, geometry and terminal checks also passed at simulated 125% scaling. Each fix has a test that failed on 0.8.1. All runs used isolated workspaces and synthetic equipment.
@@ -10,7 +24,7 @@ On 30 December 2026 the full macOS offscreen suite passed **762 tests and 64 sub
 - **Restored logins** · A second login with another port or username no longer blocked a waiting tab. A changed account and an indistinguishable login were still refused.
 - **Memory** · Sessions listed in the Windows menu were released after closing.
 
-The hosted Windows x64 suite passed **753 tests and 64 subtests** with 11 skips. See the [validation matrix](VALIDATION.md) and [0.8.2 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.2) for package evidence and outstanding field checks.
+The hosted Windows x64 suite passed **753 tests and 64 subtests** with 11 skips. See the [0.8.2 validation matrix](https://github.com/ReeceRRG12/PiNT-Terminal/blob/v0.8.2/docs/VALIDATION.md) and [0.8.2 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.2) for package evidence and outstanding field checks.
 
 ## 0.8.1 regression checks
 

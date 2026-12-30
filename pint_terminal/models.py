@@ -37,7 +37,7 @@ def validate_serial_settings(*, baud_rate, data_bits, parity, stop_bits, flow_co
 class Group:
     name: str
     username: str = ""
-    password: str = ""
+    password: str = field(default="", repr=False)
     key_path: str = ""
 
     def validate(self) -> Group:
@@ -73,7 +73,7 @@ class Host:
     protocol: str = "ssh"
     port: int | None = None
     username: str = ""
-    password: str = ""
+    password: str = field(default="", repr=False)
     key_path: str = ""
     group: str = "Ungrouped"
     tags: str = ""

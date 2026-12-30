@@ -5,6 +5,7 @@ import os
 import posixpath
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,6 +18,7 @@ from pyftpdlib.authorizers import DummyAuthorizer
 from pyftpdlib.handlers import FTPHandler, ThrottledDTPHandler
 from pyftpdlib.servers import FTPServer
 
+from pint_terminal import transfers
 from pint_terminal.models import Host
 from pint_terminal.transport import LoginRefused, UnknownHostKey, trust_host_key
 from pint_terminal.transfers import TransferClient, TransferCancelled, readable
@@ -99,6 +101,33 @@ def exercise_transfer(host, known, tmp_path):
         client.delete("folder/remote.bin")
         client.delete("folder", is_dir=True)
         assert client.listdir(".") == []
+
+
+@pytest.mark.parametrize("overwrite", [True, False])
+@pytest.mark.parametrize("supported", [True, False])
+def test_download_is_marked_where_the_disk_allows_it(tmp_path, monkeypatch, overwrite, supported):
+    class FTP:
+        def voidcmd(self, _command):
+            pass
+        def size(self, _name):
+            return 4
+        def retrbinary(self, _command, receive, blocksize):
+            receive(b"data")
+
+    def refuse(_path):
+        raise OSError("This disk cannot hold the mark.")
+    if not supported:
+        monkeypatch.setattr(transfers, "mark_download", refuse)
+    client = TransferClient(Host(name="FTP", address="127.0.0.1", protocol="ftp"), tmp_path / "known")
+    client._ftp = FTP()
+    target = tmp_path / "install.command"
+    client.download("install.command", target, overwrite=overwrite)
+    assert target.read_bytes() == b"data" and list(tmp_path.iterdir()) == [target]
+    if sys.platform == "darwin":
+        names = subprocess.check_output(["/usr/bin/xattr", str(target)], text=True).split()
+        assert ("com.apple.quarantine" in names) == supported
+    elif sys.platform == "win32":
+        assert Path(f"{target}:Zone.Identifier").exists() == supported
 
 
 @pytest.mark.parametrize("filename", ["switch.cfg", ".profile", pytest.param("x" * 251 + ".cfg", id="255-characters")])

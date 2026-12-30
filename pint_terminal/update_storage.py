@@ -61,11 +61,9 @@ def _quarantine_mac(path: Path):
             cf.CFRelease(url)
 
 
-def _mark_download(path: Path):
+def mark_download(path: Path):
+    """Let the system warn before it opens a file that came from elsewhere."""
     if sys.platform == "darwin":
-        flags = path.lstat().st_flags
-        if flags & stat.UF_HIDDEN:
-            os.chflags(path, flags & ~stat.UF_HIDDEN, follow_symlinks=False)
         _quarantine_mac(path)
     elif sys.platform == "win32":
         zone = Path(f"{path}:Zone.Identifier")
@@ -126,7 +124,11 @@ class StagedDownload:
             self._file.close()
             if not os.path.samestat(written, self._partial.lstat()):
                 raise OSError("The temporary update file was replaced.")
-            _mark_download(self._partial)
+            if sys.platform == "darwin":
+                flags = self._partial.lstat().st_flags
+                if flags & stat.UF_HIDDEN:
+                    os.chflags(self._partial, flags & ~stat.UF_HIDDEN, follow_symlinks=False)
+            mark_download(self._partial)
             # Link on the same volume so the name appears atomically with its
             # security metadata, even if another download finishes concurrently.
             target = self._target

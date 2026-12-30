@@ -12,7 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from pint_terminal.app import MainWindow, SessionPane, demo_workspace
-from pint_terminal.appearance import SettingsDialog, reduced_motion, saved_theme
+from pint_terminal.appearance import PASTE_KEY, SettingsDialog, reduced_motion, saved_theme
 from pint_terminal.theme import DEFAULT_THEME, THEMES, apply_theme, current_theme
 
 
@@ -103,6 +103,9 @@ def test_unknown_preference_and_demo_isolation(appearance):
     dialog = SettingsDialog(window, None)
     dialog.group.buttons()[-1].click()
     dialog.reduce_motion.click()
+    dialog.ask_paste.click()
+    assert not window.ask_before_paste and not settings.contains(PASTE_KEY)
+    assert not SettingsDialog(window, None).ask_paste.isChecked()
     assert settings.value("appearance/theme") == "unknown scheme"
     assert not reduced_motion(settings)
     dialog.close()

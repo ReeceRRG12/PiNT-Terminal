@@ -30,7 +30,7 @@ def test_streamed_update_becomes_available_only_after_verification(tmp_path, mon
         assert not (tmp_path / FILENAME).exists()
         observed.append(path.stat())
 
-    monkeypatch.setattr(update_storage, "_mark_download", mark)
+    monkeypatch.setattr(update_storage, "mark_download", mark)
     download = stage(tmp_path)
     assert download.received == 0
     download.write(PAYLOAD[:3])
@@ -48,7 +48,7 @@ def test_streamed_update_becomes_available_only_after_verification(tmp_path, mon
 
 
 def test_atomic_publication_preserves_files_arriving_during_transfer(tmp_path, monkeypatch):
-    monkeypatch.setattr(update_storage, "_mark_download", lambda path: None)
+    monkeypatch.setattr(update_storage, "mark_download", lambda path: None)
     first, second = stage(tmp_path), stage(tmp_path)
     first.write(PAYLOAD)
     second.write(PAYLOAD)
@@ -73,7 +73,7 @@ def test_names_cannot_escape_downloads(tmp_path, name):
     (PAYLOAD[:-1], "size"), (PAYLOAD + b"!", "size"), (PAYLOAD.upper(), "SHA-256"),
 ])
 def test_reject_unverified_download_and_remove_partial(tmp_path, monkeypatch, data, error):
-    monkeypatch.setattr(update_storage, "_mark_download", lambda path: pytest.fail("Unverified file"))
+    monkeypatch.setattr(update_storage, "mark_download", lambda path: pytest.fail("Unverified file"))
     download = stage(tmp_path)
     with pytest.raises(ValueError, match=error):
         download.write(data)
@@ -135,7 +135,7 @@ def test_storage_failure_discards_partial(tmp_path, monkeypatch, failure):
         raise OSError("unavailable")
 
     download = stage(tmp_path)
-    monkeypatch.setattr(update_storage, "_mark_download", fail if failure == "mark" else lambda path: None)
+    monkeypatch.setattr(update_storage, "mark_download", fail if failure == "mark" else lambda path: None)
     if failure == "write":
         monkeypatch.setattr(download._file, "write", fail)
     if failure == "link":
@@ -158,7 +158,7 @@ def test_native_mac_quarantine_survives_publication(tmp_path):
     command = ["/usr/bin/xattr", "-p", "com.apple.quarantine", str(target)]
     quarantine = subprocess.check_output(command)
     assert int(quarantine.split(b";", 1)[0], 16) & 1
-    update_storage._mark_download(target)
+    update_storage.mark_download(target)
     assert subprocess.check_output(command) == quarantine
 
 

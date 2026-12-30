@@ -619,6 +619,42 @@ class TerminalTests(unittest.TestCase):
         self.widget.paste()
         self.assertEqual(emitted[-1], "\x1b[200~echo hellotouch\tM2\nend\x1b[201~")
 
+    def test_several_lines_are_pasted_only_with_approval(self):
+        self.focus_terminal()
+        emitted, asked, answers = [], [], []
+        self.widget.input_ready.connect(emitted.append)
+        self.widget.confirm_paste = lambda text: asked.append(text) or answers.pop(0)
+        self.widget.set_connected(True)
+        # A shell that accepts pasted text as one block does not run it line by line.
+        for text in ("show version", "show version\n", "\n  show version\r\n\n"):
+            self.app.clipboard().setText(text)
+            self.widget.paste()
+        self.assertEqual((asked, len(emitted)), ([], 3))
+        self.app.clipboard().setText("show version\r\nreload\x1b[201~\x03\n")
+        answers[:] = [False, True]
+        self.widget.paste()
+        self.assertEqual((asked, len(emitted)), (["show version\nreload[201~\n"], 3))
+        self.widget.paste()
+        self.assertEqual(emitted[3:], ["show version\rreload[201~\r"])
+        self.widget.feed("\x1b[?2004h")
+        self.widget.paste()
+        self.assertEqual((len(asked), emitted[4:]), (2, ["\x1b[200~show version\nreload[201~\n\x1b[201~"]))
+
+    def test_approved_paste_cannot_reach_a_later_connection(self):
+        self.focus_terminal()
+        emitted = []
+        self.widget.input_ready.connect(emitted.append)
+        self.widget.set_connected(True)
+        self.app.clipboard().setText("configure terminal\nno shutdown")
+
+        def reconnected(_text):
+            self.widget.set_connected(False)
+            self.widget.set_connected(True)
+            return True
+        self.widget.confirm_paste = reconnected
+        self.widget.paste()
+        self.assertEqual(emitted, [])
+
     def test_all_kinds_of_typing_return_to_the_live_output(self):
         emitted = []
         self.widget.input_ready.connect(emitted.append)

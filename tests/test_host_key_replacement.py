@@ -172,8 +172,10 @@ async def test_worker_prompts_once_without_automatic_reconnect(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", ["ssh", "sftp"])
 @pytest.mark.parametrize("address", ["localhost", "127.0.0.1"])
-async def test_changed_live_server_connects_only_after_replacement(tmp_path, protocol, address):
-    old, new = [asyncssh.generate_private_key("ssh-ed25519") for _ in range(2)]
+@pytest.mark.parametrize("types", [("ssh-ed25519", "ssh-ed25519"), ("ssh-rsa", "ssh-ed25519"), ("ssh-ed25519", "ssh-rsa"),
+                                   ("ssh-rsa", "ecdsa-sha2-nistp256"), ("ssh-rsa", "ssh-dss")], ids=" to ".join)
+async def test_changed_live_server_connects_only_after_replacement(tmp_path, protocol, address, types):
+    old, new = [asyncssh.generate_private_key(name) for name in types]
     authenticated = []
     class Server(asyncssh.SSHServer):
         def begin_auth(self, username):
@@ -183,6 +185,7 @@ async def test_changed_live_server_connects_only_after_replacement(tmp_path, pro
     root.mkdir()
     (root / "sample.bin").write_bytes(b"changed key transfer\x00\xff")
     server = await asyncssh.create_server(Server, "127.0.0.1", 0, server_host_keys=[new],
+        server_host_key_algs=[types[1]] if types[1] == "ssh-dss" else (),
         sftp_factory=lambda channel: asyncssh.SFTPServer(channel, chroot=str(root)))
     host = Host(name="Switch", address=address, port=server.get_port(), protocol=protocol, username="tester")
     path = tmp_path / "known_hosts"
@@ -208,6 +211,38 @@ async def test_changed_live_server_connects_only_after_replacement(tmp_path, pro
         assert authenticated == ["tester"]
         if protocol == "sftp":
             assert (tmp_path / "download.bin").read_bytes() == (root / "sample.bin").read_bytes()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", ["ssh-rsa", "ecdsa-sha2-nistp256", "ssh-ed25519"])
+async def test_a_saved_key_is_still_preferred_to_other_types(tmp_path, saved):
+    keys = {name: asyncssh.generate_private_key(name) for name in ("ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa")}
+    server = await asyncssh.create_server(asyncssh.SSHServer, "127.0.0.1", 0, server_host_keys=list(keys.values()))
+    host = Host(name="Switch", address="127.0.0.1", port=server.get_port(), username="tester")
+    path = tmp_path / "known_hosts"
+    trust_host_key(host, path, public(keys[saved]))
+    try:
+        with pytest.raises(asyncssh.PermissionDenied):
+            await connect_ssh(host, path)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_plain_key_from_a_host_with_a_trusted_authority_is_blocked(tmp_path):
+    authority, key = [asyncssh.generate_private_key("ssh-ed25519") for _ in range(2)]
+    server = await asyncssh.create_server(asyncssh.SSHServer, "127.0.0.1", 0, server_host_keys=[key])
+    host = Host(name="Switch", address="127.0.0.1", port=server.get_port(), username="tester")
+    path = tmp_path / "known_hosts"
+    path.write_text(f"@cert-authority [127.0.0.1]:{host.port} {public(authority)}\n")
+    try:
+        with pytest.raises(ChangedHostKey, match="trusted authority") as error:
+            await connect_ssh(host, path)
+        assert not error.value.public_key
     finally:
         server.close()
         await server.wait_closed()

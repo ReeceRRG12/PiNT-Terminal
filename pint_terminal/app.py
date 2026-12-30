@@ -19,7 +19,7 @@ from PySide6.QtCore import Qt, QThread, Signal, QSignalBlocker, QTimer, QSetting
 from PySide6.QtGui import QFont, QCloseEvent, QAction, QKeySequence, QIcon, QDesktopServices, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QLineEdit,
-    QComboBox, QSpinBox, QDialog, QFileDialog,
+    QCheckBox, QComboBox, QSpinBox, QDialog, QFileDialog,
     QMessageBox, QInputDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
     QStackedWidget, QTableWidget, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QSplitter, QPlainTextEdit, QProgressBar, QTextBrowser,
@@ -31,7 +31,7 @@ from .models import SERIAL_FLOW_CONTROL, Group, Host, one_line
 from .dialogs import GroupDialog, HostDialog, SerialQuickConnectDialog
 from .connect_dialog import ConnectDialog
 from .handoff import ConnectRequest, Handoff, register_executable
-from .vault import Workspace
+from .vault import Workspace, easily_guessed
 from .recordings import RecordingError
 from .recording_view import RecordingView
 from .terminal import TerminalWidget
@@ -44,10 +44,12 @@ from .transfer_queue import TransferQueue, Transfer
 from .transfer_ui import TransferFileItem, format_modified, format_size, reveal_file
 from .tftp import TFTPServer
 from .theme import DEFAULT_THEME, apply_theme
-from .appearance import SettingsDialog, reduced_motion, saved_theme
+from .appearance import PASTE_KEY, SettingsDialog, reduced_motion, saved_theme
 from .update_ui import UpdateNotice, checks_enabled
 from .icons import icon
 from .shell import Sidebar, FileDelegate, ProtocolDelegate, StatusLabel, brand, button, detail_rows, divider, label, literal
+
+EXPORT_KEY = "recordings/unfinishedExport"
 
 
 def table(headers):
@@ -85,6 +87,20 @@ def start_time(record):
     return datetime.fromisoformat(record["started"]).astimezone().strftime("%d %b %Y  %H:%M:%S")
 
 
+def clear_unfinished_export(settings):
+    """Delete the unencrypted text left in a hidden folder if PiNT was stopped while exporting a transcript."""
+    folder = Path(settings.value(EXPORT_KEY, "")) if settings else Path()
+    if folder.name.startswith(".pint-"):
+        if not folder.parent.is_dir():
+            return  # Its disk may be back next time.
+        with suppress(OSError):
+            for part in folder.glob("tmp*"):
+                part.unlink()
+            folder.rmdir()
+    if settings:
+        settings.remove(EXPORT_KEY)
+
+
 def ask_password(parent, title, create=False):
     password, ok = QInputDialog.getText(parent, title, "Workspace passphrase:", QLineEdit.Password)
     if not ok:
@@ -93,6 +109,8 @@ def ask_password(parent, title, create=False):
         password = one_line(password)
         if len(password) < 12:
             raise ValueError("Use a passphrase of at least 12 characters.")
+        if easily_guessed(password):
+            raise ValueError("That passphrase is easy to guess. Try four or more unrelated words.")
         again, ok = QInputDialog.getText(parent, title, "Confirm passphrase:", QLineEdit.Password)
         if not ok:
             return None
@@ -242,6 +260,7 @@ class SessionPane(SessionView):
         # Buffered console output must never send terminal replies to a newly opened port.
         self.terminal = TerminalWidget(main.store, self.session_id, automatic_replies=host.protocol != "serial")
         self.terminal.failed.connect(self.recording_failed)
+        self.terminal.confirm_paste = lambda text: main.confirm_paste(self, text)
         self.terminal.find_requested.connect(self.show_find)
         self.find_bar = QWidget()
         find_layout = QHBoxLayout(self.find_bar)
@@ -570,6 +589,8 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self.update_notice = None
         self.reduce_motion = reduced_motion(settings)
+        self.ask_before_paste = settings.value(PASTE_KEY, True, type=bool) if settings else True
+        clear_unfinished_export(settings)
         self.store = workspace.open_recordings()
         self.known_hosts = TrustedKeys(workspace.settings.get("known_hosts", ""))
         self.jobs = []
@@ -834,7 +855,7 @@ class MainWindow(QMainWindow):
             item.setSizeHint(0, QSize(0, 44))
             item.setData(0, Qt.UserRole, group.name)
             item.setData(0, Qt.UserRole + 1, "group")
-            item.setToolTip(0, f"{group.name}: select to edit shared credentials")
+            item.setToolTip(0, literal(f"{group.name}: select to edit shared credentials"))
             font = item.font(0)
             font.setBold(True)
             item.setFont(0, font)
@@ -845,7 +866,7 @@ class MainWindow(QMainWindow):
             for host in sorted(matches, key=lambda h: h.name.casefold()):
                 child = QTreeWidgetItem([host.name, host.address, host.protocol.upper()])
                 child.setIcon(0, icon("device"))
-                child.setToolTip(1, host.address)
+                child.setToolTip(1, literal(host.address))
                 child.setSizeHint(0, QSize(0, 44))
                 child.setData(0, Qt.UserRole, host.id)
                 child.setData(0, Qt.UserRole + 1, "host")
@@ -853,7 +874,7 @@ class MainWindow(QMainWindow):
                     source = f"{host.baud_rate} baud • {host.serial_format}"
                 else:
                     source = "Group credentials" if host.inherit_credentials else "Custom credentials"
-                child.setToolTip(0, f"{host.name}\n{source}")
+                child.setToolTip(0, literal(f"{host.name}\n{source}"))
                 item.addChild(child)
                 first_device = first_device or child
                 if identity == (host.id, "host"):
@@ -996,7 +1017,7 @@ class MainWindow(QMainWindow):
         if any(h.group == group.name for h in self.workspace.hosts):
             QMessageBox.information(self, "Group contains devices", "Move or delete its devices before deleting this group.")
             return
-        if QMessageBox.question(self, "Delete group", f"Delete the empty group {group.name} and its default credentials?") != QMessageBox.Yes:
+        if QMessageBox.question(self, "Delete group", literal(f"Delete the empty group {group.name} and its default credentials?")) != QMessageBox.Yes:
             return
         previous = self.workspace.groups[:]
         self.workspace.groups.remove(group)
@@ -1049,7 +1070,7 @@ class MainWindow(QMainWindow):
 
     def delete_host(self):
         host = self.selected_host()
-        if not host or QMessageBox.question(self, "Delete device", f"Delete {host.name}? Its recordings will remain available.") != QMessageBox.Yes:
+        if not host or QMessageBox.question(self, "Delete device", literal(f"Delete {host.name}? Its recordings will remain available.")) != QMessageBox.Yes:
             return
         index = self.workspace.hosts.index(host)
         self.workspace.hosts.remove(host)
@@ -1158,12 +1179,41 @@ class MainWindow(QMainWindow):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
     def confirm_key(self, host, fingerprint, public_key, parent=None):
-        answer = QMessageBox.question(parent or self, "Verify SSH host key", f"First connection to {host.address}:{host.port}\n\n"
-            f"Host key fingerprint:\n{fingerprint}\n\nVerify this fingerprint with the device administrator before trusting it.\nTrust this key in this workspace?",
+        answer = QMessageBox.question(parent or self, "Verify SSH host key", literal(f"First connection to {host.address}:{host.port}\n\n"
+            f"Host key fingerprint:\n{fingerprint}\n\nVerify this fingerprint with the device administrator before trusting it.\nTrust this key in this workspace?"),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return False
         return self.save_host_key(lambda keys: trust_host_key(host, keys, public_key), parent)
+
+    def confirm_paste(self, pane, text):
+        if not self.ask_before_paste:
+            return True
+        prompt = QMessageBox(pane.window())
+        prompt.setWindowTitle("Paste several lines")
+        prompt.setIcon(QMessageBox.Question)
+        prompt.setTextFormat(Qt.PlainText)
+        lines = text.strip().count("\n") + 1
+        prompt.setText(f"Paste {lines} lines into {pane.host.name}?")
+        prompt.setInformativeText("Each line is sent as if you pressed Enter after it, so commands can run straight away.")
+        prompt.setDetailedText(text if len(text) <= 20_000 else text[:20_000] + "\n…")
+        remember = QCheckBox("Don't ask again")
+        prompt.setCheckBox(remember)
+        paste_button = prompt.addButton("Paste", QMessageBox.AcceptRole)
+        cancel_button = prompt.addButton(QMessageBox.Cancel)
+        prompt.setDefaultButton(cancel_button)
+        prompt.setEscapeButton(cancel_button)
+        # The text was meant for this connection, so the question ends with it.
+        pane.connection_status.connect(prompt.reject)
+        prompt.exec()
+        prompt.deleteLater()
+        if prompt.clickedButton() != paste_button:
+            return False
+        if remember.isChecked():
+            self.ask_before_paste = False
+            if self.settings:
+                self.settings.setValue(PASTE_KEY, False)
+        return True
 
     def confirm_changed_key(self, host, change, parent=None):
         if not change.public_key:
@@ -1480,6 +1530,9 @@ class MainWindow(QMainWindow):
             self.workspace.check_output_path(target, "transcript")
             count = self.store.output_count(session_id)
             with tempfile.TemporaryDirectory(dir=target.parent, prefix=".pint-") as staging:
+                if self.settings:
+                    self.settings.setValue(EXPORT_KEY, staging)
+                    self.settings.sync()
                 with tempfile.NamedTemporaryFile(dir=staging, mode="w", encoding="utf-8",
                                                  newline="", delete=False) as stream:
                     for offset in range(0, count, 100):
@@ -1490,6 +1543,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Transcript exported as an unencrypted file.")
         except Exception as exc:
             QMessageBox.warning(self, "Export failed", str(exc))
+        finally:
+            clear_unfinished_export(self.settings)
 
     def make_transfer_page(self):
         layout = self.page("File transfer", "Select multiple files with Shift or " + ("Cmd" if sys.platform == "darwin" else "Ctrl") + " to queue uploads or downloads.")
@@ -2017,8 +2072,8 @@ class MainWindow(QMainWindow):
             if len(damaged) > 10:
                 names.append(f"and {len(damaged) - 10} more")
             QMessageBox.warning(self, "Damaged recordings left out",
-                                "The workspace was exported without these recordings, because they are damaged:\n\n"
-                                + "\n".join(names) + "\n\nThey are still in this workspace.")
+                                literal("The workspace was exported without these recordings, because they are damaged:\n\n"
+                                        + "\n".join(names) + "\n\nThey are still in this workspace."))
 
     def close_unsaved(self, problem):
         """Offer a way out when the workspace cannot be saved. Without one, only a force quit would close it."""

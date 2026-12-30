@@ -10,6 +10,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import tempfile
@@ -37,6 +38,34 @@ _ARCHIVE_NAMES = {"workspace.pint", "sessions.sqlite"}
 
 class VaultError(ValueError):
     """A workspace could not be read, authenticated or safely written."""
+
+
+_SWAPS = str.maketrans("01!l345$7@", "oiiieassta")
+_COMMON = re.compile("|".join(sorted((word.translate(_SWAPS) for word in """
+    password passphrase passwort administrator admin root login letmein welcome changeme default secret access guest trustno
+    master superman batman dragon monkey shadow sunshine princess iloveyou football baseball computer internet charlie
+    liverpool manchester arsenal chelsea everton england london michael jordan summer winter spring autumn
+    monday tuesday wednesday thursday friday saturday sunday january february march april june july august september
+    october november december cisco network switch router server workspace terminal vault backup pint test
+    """.split()), key=len, reverse=True)))
+_ROWS = ["abcdefghijklmnopqrstuvwxyz", "012345678901234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm",
+         "qazwsxedcrfvtgbyhnujmikolp", "1qaz2wsx3edc4rfv5tgb6yhn7ujm8ik9ol0p"]
+_ROWS += [row[::-1] for row in _ROWS]
+
+
+def easily_guessed(password: str) -> bool:
+    """Count each common word, run, repeat or year as one character, then check how much is left."""
+    text = re.sub(r"\s", "", password.lower())[:200]
+    text = re.sub(r"(.{3,}?)\1+", r"\1", text)
+    left, start = "", 0
+    while start < len(text):
+        end = start + 1
+        while end < len(text) and any(text[start:end + 1] in row for row in _ROWS):
+            end += 1
+        left += text[start] if end - start > 2 else text[start:end]
+        start = end
+    left = _COMMON.sub("\0", re.sub(r"(19|20)\d\d", "\0", left).translate(_SWAPS))
+    return len(left) < 10 or len(set(left)) < 5
 
 
 def _json(value: Any) -> bytes:

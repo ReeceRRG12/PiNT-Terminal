@@ -101,7 +101,7 @@ class ConnectDialog(QDialog):
         layout.addLayout(form)
         self.address = QLineEdit(request.address)
         self.address.setReadOnly(True)
-        self.address.setToolTip(request.address)
+        self.address.setToolTip(literal(request.address))
         self.address.setCursorPosition(0)
         form.addRow("Address", self.address)
         self.port = QSpinBox()

@@ -12,7 +12,7 @@ import zipfile
 
 import pytest
 
-from pint_terminal.models import Host
+from pint_terminal.models import Group, Host
 from pint_terminal.recordings import RecordingError, RecordStore, _read_only_uri
 from pint_terminal.vault import VaultError, Workspace
 
@@ -41,6 +41,11 @@ def test_host_roundtrip_and_defaults(host):
         Host(name="invalid", address="host", port=True).validate()
     with pytest.raises(ValueError):
         Host.from_dict({"name": "host", "address": "host", "surprise": True})
+
+
+def test_passwords_are_left_out_of_printed_profiles():
+    secret = "never print this"
+    assert secret not in repr([Host(name="Switch", address="192.0.2.1", password=secret), Group("Lab", password=secret)])
 
 
 def test_workspace_encrypts_every_host_field_and_uses_fresh_nonces(workspace, host):

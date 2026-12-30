@@ -19,6 +19,7 @@ from pathlib import Path
 import asyncssh
 import serial
 import telnetlib3
+from asyncssh.public_key import get_public_key_algs
 from PySide6.QtCore import QThread, Signal
 
 from .serial_ports import require_serial_port
@@ -334,6 +335,10 @@ class _HostKeyClient(asyncssh.SSHClient):
 
     def connection_made(self, conn):
         self.connection = conn
+        # AsyncSSH asks for saved types of host key only, so a replaced device with none of them would
+        # look faulty. Asking for the rest last lets its new key be shown, and still needs approval.
+        saved = conn._server_host_key_algs
+        conn._server_host_key_algs = [*saved, *(name for name in get_public_key_algs() if name not in saved)]
         if conn._agent:
             self.agent = conn._agent = _Agent(conn._agent, wanted=self.use_agent)
         choose = conn._choose_signature_alg
