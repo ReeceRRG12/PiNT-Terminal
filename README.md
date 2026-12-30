@@ -236,6 +236,14 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 - TFTP currently supports octet-mode downloads with 512-byte blocks, retries and concurrent clients. It has no upload mode or negotiated block-size support. Serving a LAN requires selecting its interface address and allowing appropriate UDP traffic. The app does not request elevation for UDP 69.
 - Automatic vault locking, passphrase rotation, editing one workspace from two computers at once and signed installers are pending.
 
+## Contributing
+
+PiNT is an actively developed, open-source toolkit for network engineers. Your reports help us improve Terminal’s reliability and check how it works on real equipment.
+
+Use [GitHub Issues](https://github.com/ReeceRRG12/PiNT-Terminal/issues) to report a bug, share sanitised field-test results or offer constructive feedback. Include the Terminal version, operating system, device model and connection type where relevant. For bugs, give the steps to reproduce the problem, what you expected and what happened instead.
+
+Keep credentials, secrets, client and network identifiers, raw transcripts and sensitive captures out of reports. Do not post suspected vulnerabilities publicly.
+
 ## Verify and package
 
 ```sh
