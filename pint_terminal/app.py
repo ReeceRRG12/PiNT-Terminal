@@ -465,14 +465,14 @@ class SessionPane(SessionView):
     def unknown_key(self, fingerprint, public_key):
         if self.closed_record or not self._connection_requested:
             return
-        if self.main.confirm_key(self.host, fingerprint, public_key):
+        if self.main.confirm_key(self.host, fingerprint, public_key, self.window()):
             if self._connection_requested and not self.closed_record:
                 self.approval_reconnect_timer.start()
 
     def changed_key(self, change):
         if self.closed_record or not self._connection_requested:
             return
-        if self.main.confirm_changed_key(self.host, change):
+        if self.main.confirm_changed_key(self.host, change, self.window()):
             if self._connection_requested and not self.closed_record:
                 self.approval_reconnect_timer.start()
 
@@ -1104,7 +1104,7 @@ class MainWindow(QMainWindow):
         try:
             pane = SessionPane(self, host)
         except Exception as exc:
-            QMessageBox.warning(self, "Cannot start session", str(exc))
+            QMessageBox.warning(placeholder.window() if placeholder else self, "Cannot start session", str(exc))
             return
         self.sessions.append(pane)
         if placeholder is None:
@@ -1157,19 +1157,19 @@ class MainWindow(QMainWindow):
                     "Output already saved is kept. Close anyway?"),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
-    def confirm_key(self, host, fingerprint, public_key):
-        answer = QMessageBox.question(self, "Verify SSH host key", f"First connection to {host.address}:{host.port}\n\n"
+    def confirm_key(self, host, fingerprint, public_key, parent=None):
+        answer = QMessageBox.question(parent or self, "Verify SSH host key", f"First connection to {host.address}:{host.port}\n\n"
             f"Host key fingerprint:\n{fingerprint}\n\nVerify this fingerprint with the device administrator before trusting it.\nTrust this key in this workspace?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return False
-        return self.save_host_key(lambda keys: trust_host_key(host, keys, public_key))
+        return self.save_host_key(lambda keys: trust_host_key(host, keys, public_key), parent)
 
-    def confirm_changed_key(self, host, change):
+    def confirm_changed_key(self, host, change, parent=None):
         if not change.public_key:
-            QMessageBox.warning(self, "SSH connection blocked", str(change))
+            QMessageBox.warning(parent or self, "SSH connection blocked", str(change))
             return False
-        prompt = QMessageBox(self)
+        prompt = QMessageBox(parent or self)
         prompt.setWindowTitle("SSH host key changed")
         prompt.setIcon(QMessageBox.Warning)
         prompt.setTextFormat(Qt.PlainText)
@@ -1186,9 +1186,9 @@ class MainWindow(QMainWindow):
         prompt.exec()
         if prompt.clickedButton() != replace_button:
             return False
-        return self.save_host_key(lambda keys: replace_host_key(host, keys, change))
+        return self.save_host_key(lambda keys: replace_host_key(host, keys, change), parent)
 
-    def save_host_key(self, update):
+    def save_host_key(self, update, parent=None):
         # Stage trust separately so active connections cannot see an approval
         # until it has been saved in the encrypted workspace.
         staged = TrustedKeys(self.known_hosts.read_text())
@@ -1202,7 +1202,7 @@ class MainWindow(QMainWindow):
                 self.workspace.settings.pop("known_hosts", None)
             else:
                 self.workspace.settings["known_hosts"] = previous
-            QMessageBox.warning(self, "Cannot save host key", str(exc))
+            QMessageBox.warning(parent or self, "Cannot save host key", str(exc))
             return False
         self.known_hosts.write_bytes(staged.read_bytes())
         return True

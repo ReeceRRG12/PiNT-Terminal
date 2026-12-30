@@ -4,6 +4,8 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.8.2 fixes five faults found by reviewing 0.7.5 to 0.8.1. On macOS and Windows, check that nothing shows past the right edge of a narrowed terminal, a full-screen program keeps its layout while a pane is resized and a host key question opens over the separate window that needs it. Try a restored tab after adding a second SSH login for the same device.
+
 Version 0.8.1 addresses the 11 session review findings. Check rapid reconnects, pasting across reconnect, cancelling Quit with several windows, small displays, Dock all and Windows Ctrl+Shift+N on native systems. Try duplicate SSH profiles through packaged Desktop and Terminal. Keep test accounts separate from live devices.
 
 Version 0.8.0 includes split tabs, pop-outs and optional encrypted layout snapshots. Check physical keyboard routing, system clipboard, display unplugging, mixed scaling and window restoration on macOS and Windows. Check light and dark themes with several sessions sharing the same device name. See the [session guide](../README.md#compare-two-sessions-in-080).

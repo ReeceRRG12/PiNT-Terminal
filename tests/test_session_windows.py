@@ -11,10 +11,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pint_terminal.app import MainWindow, SessionWorker
 from pint_terminal.models import Host
+from pint_terminal.session_layout import Placeholder
+from pint_terminal.transport import ChangedHostKey
 from pint_terminal.vault import Workspace
 
 
@@ -42,6 +44,38 @@ def lab(tmp_path, monkeypatch):
             window.close()
         window.deleteLater()
     app.processEvents()
+
+
+def test_session_prompts_open_over_the_window_showing_it(lab, monkeypatch):
+    app, open_window = lab
+    window = open_window()
+    for host in window.workspace.hosts[:2]:
+        window.open_terminal(host)
+    docked, separate = window.sessions
+    popout = window.session_area.pop_out(separate)
+    parents = []
+    monkeypatch.setattr(QMessageBox, "question", lambda parent, *_: parents.append(parent) or QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, *_: parents.append(parent))
+    monkeypatch.setattr(QMessageBox, "exec", lambda prompt: parents.append(prompt.parentWidget()) or 0)
+    for pane, owner in ((docked, window), (separate, popout)):
+        # Approving a key that cannot be read also reports that it was not saved.
+        pane.worker.host_key.emit("SHA256:synthetic", "not a key")
+        assert parents == [owner, owner]
+        pane.worker.changed_host_key.emit(ChangedHostKey("changed", fingerprint="SHA256:new", public_key="new"))
+        pane.worker.changed_host_key.emit(ChangedHostKey("revoked"))
+        assert parents == [owner] * 4
+        parents.clear()
+    # File transfers have no window of their own.
+    window.confirm_key(window.workspace.hosts[0], "SHA256:synthetic", "not a key")
+    assert parents == [window, window]
+    parents.clear()
+
+    restored = Placeholder(window, window.workspace.hosts[2].id)
+    window.session_area.insert(restored)
+    popout = window.session_area.pop_out(restored)
+    monkeypatch.setattr("pint_terminal.app.SessionPane", lambda *_: (_ for _ in ()).throw(OSError("Synthetic failure")))
+    restored.action.click()
+    assert parents == [popout]
 
 
 @pytest.mark.parametrize("swap", [False, True])

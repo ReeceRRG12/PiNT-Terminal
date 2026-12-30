@@ -60,6 +60,20 @@ def test_indistinguishable_logins_require_vault_review(restored):
     assert not starts and not warnings
 
 
+@pytest.mark.parametrize("difference, usable", [
+    ({"port": 2222}, True), ({"username": "third-user"}, True), ({"password": "another"}, False),
+])
+def test_login_added_later_only_blocks_a_restored_tab_it_cannot_be_told_from(restored, difference, usable):
+    workspace, restore, starts, warnings = restored
+    del workspace.hosts[0]
+    saved = workspace.hosts[0]
+    view = restore(saved)
+    workspace.hosts.append(replace(saved, id="another", **difference))
+    view.action.click()
+    assert [host.password for host in starts] == ([saved.password] if usable else [])
+    assert warnings == ([] if usable else ["Saved device changed"])
+
+
 @pytest.mark.parametrize("change", ["group", "user", "source"])
 def test_changed_account_cannot_start_from_stale_placeholder(restored, change):
     workspace, restore, starts, warnings = restored

@@ -1,8 +1,10 @@
 """Live session moves with synthetic transports and real encrypted recordings."""
 
+import gc
 import os
 from pathlib import Path
 from types import SimpleNamespace
+import weakref
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -10,7 +12,7 @@ import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, Qt, Signal
 from PySide6.QtGui import QInputMethodEvent, QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton
 
 from pint_terminal.app import MainWindow
 from pint_terminal.models import Host
@@ -490,3 +492,29 @@ def test_dock_all_undoes_tab_removals_in_order(lab):
     app.processEvents()
     assert not area.detached
     assert [area.first.widget(i) for i in range(3)] == [a, b, c]
+
+
+def test_windows_menu_does_not_keep_closed_sessions(lab):
+    app, window = lab
+    area = window.session_area
+
+    def settle():
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+        gc.collect()
+
+    for host in window.workspace.hosts:
+        window.open_terminal(host)
+        area.pop_out(window.sessions[-1])
+    for _ in range(4):
+        area.window_choices()
+    settle()
+    entries = area.windows_menu.findChildren(QMenu)
+    assert len(entries) == 3
+    entries[0].actions()[1].trigger()  # Dock back, from the menu itself.
+    assert len(area.detached) == 2
+    closed = [weakref.ref(pane) for pane in area.detached]
+    for pane in list(area.detached):
+        window.close_pane(pane)
+    del pane, entries
+    settle()
+    assert [reference() for reference in closed] == [None, None]

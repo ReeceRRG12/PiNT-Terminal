@@ -1,5 +1,15 @@
 # Platform acceptance
 
+## 0.8.2 regression checks
+
+On 30 December 2026 the full macOS offscreen suite passed **758 tests and 64 subtests** with two skips for Windows alternate data streams. The session, layout, geometry and terminal checks also passed at simulated 125% scaling. Each fix has a test that failed on 0.8.1. All runs used isolated workspaces and synthetic equipment.
+
+- **Narrowed panes** · Compared the pixels past the last column for live and scrolled-back rows, including a wide character cut by the edge. Copied rows kept their full text. A real macOS window at 2x scaling was clean too.
+- **Late output** · Compared 1,200 random sequences with a scroll region against a terminal that was never resized. On 0.8.1, 103 differed. None do in 0.8.2. A change of height, a 132-column request and a reset still clear the region.
+- **Separate windows** · New, changed and revoked host key prompts, a failed save of a key and a restored session that cannot start all opened over the window showing the session. File transfer prompts stayed with the main window. A first-connection question was also checked on screen on macOS.
+- **Restored logins** · A second login with another port or username no longer blocked a waiting tab. A changed account and an indistinguishable login were still refused.
+- **Memory** · Sessions listed in the Windows menu were released after closing.
+
 ## 0.8.1 regression checks
 
 The initial full macOS offscreen run on 29 December 2026 passed **750 tests and 58 subtests** in 139.08 seconds. Two tests require Windows alternate data streams and were skipped. The focused run passed 107 tests and 58 subtests. Both runs used isolated workspaces and synthetic equipment.

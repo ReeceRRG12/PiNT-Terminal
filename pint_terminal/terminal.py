@@ -310,8 +310,11 @@ class DiskScreen(pyte.Screen):
         self.cursor.y = max(0, min(self.cursor.y - top_drop, new_lines - 1))
         if new_columns != self.columns:
             self.cursor.x = min(self.cursor.x, new_columns if view and not self.alternate else new_columns - 1)
+        # A view that only gets narrower or wider keeps the same rows. Output still
+        # arriving at the old width needs the scroll region that was set for them.
+        if not view or new_lines != self.lines:
+            self.set_margins()
         self.lines, self.columns = new_lines, new_columns
-        self.set_margins()
         self.dirty.update(range(self.lines))
         return top_drop
 
@@ -790,6 +793,9 @@ class TerminalWidget(QAbstractScrollArea):
     def _visible_rows(self):
         return max(1, (self.viewport().height() - self._padding * 2) // self._cell_height)
 
+    def _visible_columns(self):
+        return max(2, (self.viewport().width() - self._padding * 2) // self._cell_width)
+
     def _total_rows(self):
         return self.screen.lines + (0 if self.screen.alternate else self._history_count)
 
@@ -862,18 +868,23 @@ class TerminalWidget(QAbstractScrollArea):
             self._error(error)
             return
         selection = self._selection()
+        columns = self._visible_columns()
         fonts, pen = {}, None
         for row_offset, cells in enumerate(rows):
             y = self._padding + row_offset * self._cell_height
             logical_row = self._top_line + row_offset
+            if len(cells) > columns:
+                # Keep hidden columns, and half of a wide character, out of the margin.
+                last, hidden = cells[columns - 1], cells[columns]
+                cells = cells[:columns]
+                if hidden.get("data") == "" and last.get("data") and wcwidth(last["data"][0]) == 2:
+                    cells[-1] = dict(last, data=" ")
             for column, cell in enumerate(cells):
                 data = cell.get("data", " ")
                 if data == "":
                     # pyte reserves the second cell of a full-width character.
                     continue
                 x = self._padding + column * self._cell_width
-                if x >= self.viewport().width():
-                    break
                 if cell.get("bg") in (None, "default"):
                     bg = background
                     fg = self._colour(cell.get("fg"), foreground, inks)
@@ -923,8 +934,7 @@ class TerminalWidget(QAbstractScrollArea):
         if (not self.isVisible() or self.viewport().width() < self._padding * 2 + 2 * self._cell_width
                 or self.viewport().height() < self._padding * 2 + self._cell_height):
             return
-        columns = max(2, (self.viewport().width() - self._padding * 2) // self._cell_width)
-        lines = self._visible_rows()
+        columns, lines = self._visible_columns(), self._visible_rows()
         if (columns, lines) != (self.screen.columns, self.screen.lines):
             follow = self._top_line >= self._logical_maximum
             with self._changing_screen():

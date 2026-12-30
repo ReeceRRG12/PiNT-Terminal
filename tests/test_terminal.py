@@ -13,7 +13,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QInputMethodEvent, QKeyEvent, QWheelEvent
+from PySide6.QtGui import QImage, QInputMethodEvent, QKeyEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication
 
 from pint_terminal.terminal import DiskScreen, TerminalStream, TerminalWidget, key_sequence
@@ -424,6 +424,52 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(terminal.selected_text(), "last")
         terminal.select_all()
         self.assertEqual(terminal.selected_text().splitlines(), [text + " part two"] + ["next"] * 24)
+
+    def test_hidden_columns_stay_out_of_the_right_margin(self):
+        terminal = self.widget
+        terminal.resize(900, 300)
+        self.focus_terminal()
+        columns, cell = 30, terminal._cell_width
+        # Narrowing hides the second half of the wide character and all of the word.
+        text = "A" * (columns - 1) + "界 hidden"
+        terminal.feed(f"\x1b[41m{text}\x1b[0m\r\n" * 40)
+        frame = terminal.width() - terminal.viewport().width()
+        edge = terminal._padding + columns * cell
+        for spare in (0, cell // 2, cell - 1):
+            terminal.resize(frame + edge + terminal._padding + spare, 300)
+            self.assertEqual(terminal.screen.columns, columns)
+            for place, line in (("history", 0), ("live", terminal.history_count)):
+                terminal.scroll_to_line(line)
+                image = QImage(terminal.viewport().size(), QImage.Format_RGB32)
+                terminal.viewport().render(image)
+                with self.subTest(place=place, spare=spare):
+                    margin = {image.pixel(x, y) for x in range(edge, image.width()) for y in range(image.height())}
+                    self.assertEqual(margin, {image.pixel(0, 0)})
+                    self.assertNotEqual(image.pixel(edge - 1, terminal._padding + 1), image.pixel(0, 0))
+        terminal.resize(900, 300)
+        terminal.select_all()
+        self.assertEqual(terminal.selected_text().splitlines(), [text] * 40)
+
+    def test_output_from_before_a_width_change_keeps_its_scroll_region(self):
+        terminal = self.widget
+        terminal.resize(900, 300)
+        self.focus_terminal()
+        columns, lines = terminal.screen.columns, terminal.screen.lines
+        # A full-screen program scrolls the rows above its status line.
+        terminal.feed(f"\x1b[{lines};1Hstatus\x1b[1;{lines - 1}r\x1b[{lines - 1};1H")
+        terminal.resize(600, 300)
+        self.assertLess(terminal.screen.columns, columns)
+        for number in range(3):
+            terminal.feed(f"\r\nline {number}", columns=columns)
+        self.assertEqual([row.rstrip() for row in terminal.screen.display[-4:]],
+                         ["line 0", "line 1", "line 2", "status"])
+        # The rows it covers have moved, so a change of height still clears it.
+        terminal.resize(600, 300 - 2 * terminal._cell_height)
+        self.assertIsNone(terminal.screen.margins)
+        terminal.feed("\x1b[2;4r")
+        self.assertIsNotNone(terminal.screen.margins)
+        terminal.feed("\x1b[?3h")  # A request for 132 columns starts again with the whole screen.
+        self.assertIsNone(terminal.screen.margins)
 
     def test_style_changes_while_narrow_preserve_the_unclipped_cursor(self):
         terminal = self.widget

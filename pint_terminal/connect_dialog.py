@@ -1,7 +1,7 @@
 """Confirm an external connection request without adding a device to the vault."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from ipaddress import ip_address
 
 from PySide6.QtCore import Qt
@@ -27,7 +27,7 @@ class SavedChoice:
     port: int
     auto_reconnect: bool
     account: tuple[bool, str] | None
-    title: str
+    title: str = field(compare=False)  # Similar logins change this one's label, not the device.
 
 
 def _address(value):

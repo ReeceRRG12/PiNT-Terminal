@@ -415,6 +415,7 @@ class SessionArea(QWidget):
         window.takeCentralWidget()
         window.hide()
         window.deleteLater()
+        self.drop_choices()
         return window
 
     def dock(self, pane, *, fallback_start=None):
@@ -447,8 +448,14 @@ class SessionArea(QWidget):
         window.raise_()
         window.activateWindow()
 
+    def drop_choices(self):
+        """QMenu.clear() leaves submenus behind, each holding a session that may since have closed."""
+        for entry in self.windows_menu.findChildren(QMenu):
+            entry.deleteLater()
+
     def window_choices(self):
         menu = self.windows_menu
+        self.drop_choices()
         menu.clear()
         for pane, window in self.detached.items():
             name = f"#{pane.number}  {pane.name.replace('&', '&&')}"
