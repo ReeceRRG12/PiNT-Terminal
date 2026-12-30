@@ -149,6 +149,61 @@ def test_windows_new_device_shortcut_cannot_send_to_popout(lab, monkeypatch):
     assert sent == ["\x0e"]
 
 
+def test_window_stays_while_a_question_is_open_over_it(tmp_path):
+    # Qt deletes a question along with its window. In a separate process, a crash fails only this test.
+    probe = """
+from pathlib import Path
+import sys
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox
+from pint_terminal.app import MainWindow, SessionWorker, demo_workspace
+
+app = QApplication([])
+home = Path(sys.argv[1])
+Path.home = classmethod(lambda cls: home)
+SessionWorker.start = lambda worker: worker.status.emit("Connected")
+SessionWorker.isRunning = lambda worker: not worker._stop.is_set()
+main = MainWindow(demo_workspace(home))
+main.show()
+area = main.session_area
+main.open_terminal(main.workspace.hosts[0])
+pane, = main.sessions
+seen = []
+
+def interrupt(popout, close):
+    question = QApplication.activeModalWidget()
+    close(popout)
+    seen.append(question.parentWidget() is popout and popout.isVisible() and pane.window() is popout)
+    QTimer.singleShot(100, question.reject)
+
+def confirm():
+    question = QApplication.activeModalWidget()
+    question.button(QMessageBox.Yes).click()
+
+def ask(during):
+    popout = area.pop_out(pane)
+    QTimer.singleShot(50, lambda: during(popout))
+    pane.worker.host_key.emit("SHA256:synthetic", "not a key")
+
+def run():
+    for close in (lambda popout: popout.close(), lambda popout: area.dock(pane), lambda popout: area.dock_all()):
+        ask(lambda popout: interrupt(popout, close))
+        seen.append(area.dock(pane))
+    QTimer.singleShot(300, confirm)  # Close the workspace.
+    ask(lambda popout: app.quit())
+    seen.append("quit")
+
+QTimer.singleShot(0, run)
+QTimer.singleShot(8000, lambda: app.exit(2))
+assert app.exec() == 0
+assert seen == [True] * 6 + ["quit"], seen
+assert not area.detached and main.store._closed and not main.isVisible()
+"""
+    subprocess.run([sys.executable, "-B", "-c", probe, str(tmp_path)], check=True,
+                   cwd=Path(__file__).resolve().parents[1], timeout=20,
+                   env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+
+
 def test_application_quit_preserves_popouts_on_cancel_then_locks_once(tmp_path):
     # A real application Quit needs its own event loop away from pytest's widgets.
     probe = """

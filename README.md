@@ -5,7 +5,7 @@ PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Teln
 **Version 0.8.2** fixes five faults in narrowed panes, separate windows and restored sessions.
 
 - Long lines no longer show stray characters past the right edge of a narrowed pane, including when you scroll back. Selecting across several lines still copies them in full.
-- A host key question opens over the window showing that session. So does the warning if a restored session cannot start.
+- A host key question opens over the window showing that session, which stays open until you answer. The warning that a restored session cannot start opens there too.
 - A restored tab still connects after you add another login for the same device. Logins that look identical still need different names in the vault.
 - Output that arrives while a pane changes width keeps the scroll region set by a full-screen program.
 - Closing a session that was listed in the **Windows** menu now frees its memory.

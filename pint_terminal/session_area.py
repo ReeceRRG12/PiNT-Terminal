@@ -419,7 +419,8 @@ class SessionArea(QWidget):
         return window
 
     def dock(self, pane, *, fallback_start=None):
-        if pane not in self.detached or self.main.closing_workspace:
+        # Qt deletes a question along with its window, so keep the window until it is answered.
+        if pane not in self.detached or self.main.closing_workspace or QApplication.activeModalWidget():
             return False
         window = self.take_window(pane)
         target = window.origin if window.origin.count() else self.surviving_group()

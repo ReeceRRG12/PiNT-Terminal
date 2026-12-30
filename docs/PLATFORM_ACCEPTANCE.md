@@ -6,7 +6,7 @@ On 30 December 2026 the full macOS offscreen suite passed **758 tests and 64 sub
 
 - **Narrowed panes** · Compared the pixels past the last column for live and scrolled-back rows, including a wide character cut by the edge. Copied rows kept their full text. A real macOS window at 2x scaling was clean too.
 - **Late output** · Compared 1,200 random sequences with a scroll region against a terminal that was never resized. On 0.8.1, 103 differed. None do in 0.8.2. A change of height, a 132-column request and a reset still clear the region.
-- **Separate windows** · New, changed and revoked host key prompts, a failed save of a key and a restored session that cannot start all opened over the window showing the session. File transfer prompts stayed with the main window. A first-connection question was also checked on screen on macOS.
+- **Separate windows** · New, changed and revoked host key prompts, a failed save of a key and a restored session that cannot start all opened over the window showing the session. File transfer prompts stayed with the main window. A window with a question open over it could not be docked or closed, and quitting then still locked the workspace. A first-connection question, the window's own close button and quitting were also checked on screen on macOS.
 - **Restored logins** · A second login with another port or username no longer blocked a waiting tab. A changed account and an indistinguishable login were still refused.
 - **Memory** · Sessions listed in the Windows menu were released after closing.
 
