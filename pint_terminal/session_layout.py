@@ -3,6 +3,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
+from .connect_dialog import saved_choices
 from .session_area import SessionView, SessionWindow, endpoint
 from .shell import button, label
 from .window_geometry import restore_position, save_position
@@ -18,6 +19,12 @@ def device(workspace, profile_id):
     return None
 
 
+def _target(workspace, host):
+    if host.protocol == "ssh":
+        return saved_choices(workspace, host.protocol, host.address).get(host.id)
+    return host.name, host.group, endpoint(host), host.flow_control
+
+
 class Placeholder(SessionView):
     """No transport, timer, resolved credentials or recording until Connect."""
 
@@ -26,13 +33,18 @@ class Placeholder(SessionView):
         super().__init__(main, host)
         self.body.addStretch()
         self.body.addWidget(label("Disconnected", "section"), alignment=Qt.AlignCenter)
-        if host:
-            self.target = (host.name, host.group, endpoint(host), host.flow_control)
-            description = f"{host.group} / {host.name}\n{endpoint(host)}"
+        self.target = _target(main.workspace, host) if host else None
+        if self.target:
+            title = self.target.title if host.protocol == "ssh" else f"{host.group} / {host.name}"
+            description = f"{title}\n{endpoint(host)}"
             self.action = button("Connect", self.connect_device, True)
         else:
-            description = ("This device is no longer available." if profile_id else
-                           "One-off sessions have no saved device.")
+            if host:
+                description = (f"{host.group} / {host.name}\n{endpoint(host)}\n"
+                               "Give these saved logins different device names in the vault.")
+            else:
+                description = ("This device is no longer available." if profile_id else
+                               "One-off sessions have no saved device.")
             self.action = button("Open vault", self.open_vault, True)
         summary = label(description, "muted")
         summary.setWordWrap(True)
@@ -52,7 +64,7 @@ class Placeholder(SessionView):
 
     def connect_device(self):
         host = device(self.main.workspace, self.profile_id)
-        if not host or self.target != (host.name, host.group, endpoint(host), host.flow_control):
+        if not host or not self.target or self.target != _target(self.main.workspace, host):
             QMessageBox.warning(self.window(), "Saved device changed",
                                 "Check the current device in the vault and open a new session there.")
             return

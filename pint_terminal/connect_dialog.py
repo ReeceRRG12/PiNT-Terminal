@@ -1,5 +1,7 @@
 """Confirm an external connection request without adding a device to the vault."""
 
+from collections import Counter
+from dataclasses import dataclass
 from ipaddress import ip_address
 
 from PySide6.QtCore import Qt
@@ -11,7 +13,58 @@ from PySide6.QtWidgets import (
 from .dialogs import _key_row, _label, _password_row
 from .icons import icon
 from .models import DEFAULT_PORTS, Host, one_line
-from .shell import label
+from .shell import label, literal
+
+
+@dataclass(frozen=True)
+class SavedChoice:
+    """The reviewed identity, without copying a password or key path into the UI."""
+
+    profile_id: str
+    name: str
+    group: str
+    address: str
+    port: int
+    auto_reconnect: bool
+    account: tuple[bool, str] | None
+    title: str
+
+
+def _address(value):
+    try:
+        # IPv6 equality includes the interface scope, even for equivalent spellings.
+        return ip_address(value)
+    except ValueError:
+        return value.casefold()  # Restored hostnames stay local. Desktop supplies only IPs.
+
+
+def saved_choices(workspace, protocol, address):
+    """Disambiguate matching profiles or leave an indistinguishable login to the vault."""
+    target = _address(address)
+    matches = [(host, f"{host.group} / {host.name}") for host in workspace.hosts
+               if host.protocol == protocol and _address(host.address) == target]
+    names = Counter(name for _, name in matches)
+    choices = {}
+    for host, name in matches:
+        title, account = name, None
+        if protocol == "ssh":
+            source = workspace.find_group(host.group) if host.inherit_credentials else host
+            if source is None:
+                choices[host.id] = None
+                continue
+            account = host.inherit_credentials, source.username
+            if names[name] > 1:
+                origin = "Group" if host.inherit_credentials else "Custom"
+                user = one_line(source.username) or "Computer login"
+                title = f"{user} · {origin} · Port {host.port} · {name}"
+        choices[host.id] = SavedChoice(host.id, host.name, host.group, host.address, host.port,
+                                      host.auto_reconnect, account, title)
+    if protocol == "ssh":
+        titles = Counter(choice.title for choice in choices.values() if choice)
+        for key, choice in choices.items():
+            if choice and titles[choice.title] > 1:
+                choices[key] = None
+    return choices
 
 
 class ConnectDialog(QDialog):
@@ -19,7 +72,6 @@ class ConnectDialog(QDialog):
         super().__init__(parent)
         self.workspace = workspace
         self.request = request
-        self._target = ip_address(request.address)
         self._host = None
         ssh = request.protocol == "ssh"
         protocol = "SSH" if ssh else "Telnet"
@@ -62,11 +114,16 @@ class ConnectDialog(QDialog):
         self.profile = QComboBox()
         self.profile.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.profile.addItem("Manual login" if ssh else "One-off session")
-        for host in workspace.hosts:
-            if self._matches(host):
-                self.profile.addItem(f"{host.group} / {host.name}", host)
+        choices = saved_choices(workspace, request.protocol, request.address)
+        for choice in choices.values():
+            if choice:
+                self.profile.addItem(choice.title, choice)
+                self.profile.setItemData(self.profile.count() - 1, literal(choice.title), Qt.ToolTipRole)
         form.addRow("Login" if ssh else "Device", self.profile)
         form.setRowVisible(self.profile, self.profile.count() > 1)
+        if None in choices.values():
+            form.addRow(_label("Some saved logins cannot be distinguished. Give the devices "
+                               "different names in the vault to use them here.", "muted"))
         self.login_rows = ()
         if ssh:
             self.username = QLineEdit()
@@ -105,17 +162,9 @@ class ConnectDialog(QDialog):
             return
         super().keyPressEvent(event)
 
-    def _matches(self, host):
-        if host.protocol != self.request.protocol:
-            return False
-        try:
-            # IPv6 equality includes the interface scope, even for equivalent spellings.
-            return ip_address(host.address) == self._target
-        except ValueError:
-            return False  # Never resolve saved hostnames to find a login.
-
     def _select_profile(self):
         saved = self.profile.currentData()
+        self.profile.setToolTip(literal(saved.title) if saved else "")
         if self.port.isEnabled():
             self._manual_port = self.port.value()
         self.port.setValue(saved.port if saved else self._manual_port)
@@ -132,10 +181,14 @@ class ConnectDialog(QDialog):
             self.key.setText(path)
 
     def _connect(self):
-        saved = self.profile.currentData()
-        if saved and (saved not in self.workspace.hosts or not self._matches(saved) or saved.port != self.port.value()):
-            QMessageBox.warning(self, self.windowTitle(), "The saved device changed. Reopen the connection.")
-            return
+        saved = None
+        choice = self.profile.currentData()
+        if choice:
+            current = saved_choices(self.workspace, self.request.protocol, self.request.address)
+            if current.get(choice.profile_id) != choice or choice.port != self.port.value():
+                QMessageBox.warning(self, self.windowTitle(), "The saved device changed. Reopen the connection.")
+                return
+            saved = next(host for host in self.workspace.hosts if host.id == choice.profile_id)
         # Known hosts can pin the exact spelling of a saved IPv6 address.
         host = Host(name=saved.name if saved else self.request.address,
                     address=saved.address if saved else self.request.address,

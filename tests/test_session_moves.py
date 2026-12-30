@@ -50,6 +50,8 @@ class ControlledWorker(QObject):
 
     def reconnect(self):
         self.calls.append("reconnect")
+        if not self.running:
+            self.start()
 
     def disconnect(self):
         self.calls.append("disconnect")

@@ -1,0 +1,155 @@
+"""Exercise separate terminal windows with synthetic workspaces and no transports."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from pint_terminal.app import MainWindow, SessionWorker
+from pint_terminal.models import Host
+from pint_terminal.vault import Workspace
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(SessionWorker, "start", lambda worker: worker.status.emit("Connected"))
+    settings = QSettings(str(tmp_path / "test.ini"), QSettings.IniFormat)
+    ws = Workspace.create(tmp_path / "windows.pint", "test password")
+    ws.hosts = [Host(name=name, address=f"192.0.2.{i}") for i, name in enumerate("ABCDE", 1)]
+    ws.save()
+    windows = []
+
+    def open_window():
+        window = MainWindow(Workspace.open(ws.path, "test password"), settings=settings)
+        windows.append(window)
+        window.show()
+        app.processEvents()
+        return window
+
+    yield app, open_window
+    for window in windows:
+        if not window.store._closed:
+            window.close()
+        window.deleteLater()
+    app.processEvents()
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_dock_all_after_restore_appends_collapsed_group_in_original_order(lab, swap):
+    app, open_window = lab
+    window = open_window()
+    area = window.session_area
+    for host in window.workspace.hosts:
+        window.open_terminal(host)
+    a, b, c, d, e = window.sessions
+    for pane in (b, c, d):
+        area.move_other(pane)
+    if swap:
+        area.swap_sides()
+    # Interleave a removal from the surviving group with three from the other.
+    for pane in (b, a, d, c):
+        area.pop_out(pane)
+    app.processEvents()
+    area.save_button.click()
+    assert window.close()
+    restored = open_window()
+    area = restored.session_area
+    assert len(area.detached) == 4 and not restored.sessions
+    next(iter(area.detached)).action.click()
+    area.dock_all()
+    app.processEvents()
+    tabs = area.surviving_group()
+    assert not area.detached and not area.split()
+    assert [tabs.widget(i).name for i in range(tabs.count())] == list("AEBCD")
+
+
+def test_new_popout_fits_work_area_on_first_show(lab):
+    app, open_window = lab
+    window = open_window()
+    available = window.screen().availableGeometry()
+    window.resize(available.width() + 500, available.height() + 300)
+    window.open_terminal(window.workspace.hosts[0])
+    app.processEvents()
+    pane, = window.sessions
+    assert pane.width() > available.width()
+    popup = window.session_area.pop_out(pane)
+    app.processEvents()
+    assert available.contains(popup.frameGeometry())
+
+
+def test_windows_new_device_shortcut_cannot_send_to_popout(lab, monkeypatch):
+    app, open_window = lab
+    window = open_window()
+    sent = []
+    monkeypatch.setattr(SessionWorker, "send", lambda worker, data: sent.append(data))
+    monkeypatch.setattr("pint_terminal.terminal.sys", SimpleNamespace(platform="win32"))
+    window.open_terminal(window.workspace.hosts[0])
+    pane, = window.sessions
+    popup = window.session_area.pop_out(pane)
+    popup.activateWindow()
+    pane.terminal.setFocus()
+    app.processEvents()
+    assert pane.terminal.hasFocus()
+    QTest.keyClick(pane.terminal, Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
+    assert not sent
+    QTest.keyClick(pane.terminal, Qt.Key_N, Qt.ControlModifier)
+    assert sent == ["\x0e"]
+
+
+def test_application_quit_preserves_popouts_on_cancel_then_locks_once(tmp_path):
+    # A real application Quit needs its own event loop away from pytest's widgets.
+    probe = """
+from pathlib import Path
+import sys
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox
+from pint_terminal.app import MainWindow, SessionWorker, demo_workspace
+
+app = QApplication([])
+home = Path(sys.argv[1])
+Path.home = classmethod(lambda cls: home)
+SessionWorker.start = lambda worker: worker.status.emit("Connected")
+SessionWorker.isRunning = lambda worker: not worker._stop.is_set()
+main = MainWindow(demo_workspace(home))
+main.show()
+area = main.session_area
+for host in main.workspace.hosts[:2]:
+    main.open_terminal(host)
+    area.pop_out(main.sessions[-1])
+owners = dict(area.detached)
+prompts, retained = [], []
+
+def answer(parent, title, *args):
+    prompts.append(title)
+    if len(prompts) == 1:
+        app.quit()  # A second Quit arriving during the confirmation.
+        return QMessageBox.No
+    return QMessageBox.Yes
+
+def retry():
+    retained.append(area.detached == owners and main.isVisible() and all(
+        win.isVisible() and pane.window() is win and pane.worker.isRunning()
+        for pane, win in owners.items()))
+    app.quit()
+
+QMessageBox.question = answer
+QTimer.singleShot(0, app.quit)
+QTimer.singleShot(100, retry)
+QTimer.singleShot(5000, lambda: app.exit(2))
+assert app.exec() == 0
+assert retained == [True] and prompts == ["Close workspace", "Close workspace"]
+assert not area.detached and main.store._closed and not main.isVisible()
+"""
+    subprocess.run([sys.executable, "-B", "-c", probe, str(tmp_path)], check=True,
+                   cwd=Path(__file__).resolve().parents[1], timeout=20,
+                   env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))

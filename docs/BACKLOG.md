@@ -4,6 +4,8 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.8.1 addresses the 11 session review findings. Check rapid reconnects, pasting across reconnect, cancelling Quit with several windows, small displays, Dock all and Windows Ctrl+Shift+N on native systems. Try duplicate SSH profiles through packaged Desktop and Terminal. Keep test accounts separate from live devices.
+
 Version 0.8.0 includes split tabs, pop-outs and optional encrypted layout snapshots. Check physical keyboard routing, system clipboard, display unplugging, mixed scaling and window restoration on macOS and Windows. Check light and dark themes with several sessions sharing the same device name. See the [session guide](../README.md#compare-two-sessions-in-080).
 
 Version 0.7.6 accepts SSH and Telnet requests for confirmation. Check both packaged apps together once a compatible PiNT Desktop is available. Verify that the original window comes forward, a locked workspace keeps the latest request and the correct device is offered at sites with overlapping addresses.

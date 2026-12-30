@@ -425,6 +425,42 @@ class TerminalTests(unittest.TestCase):
         terminal.select_all()
         self.assertEqual(terminal.selected_text().splitlines(), [text + " part two"] + ["next"] * 24)
 
+    def test_style_changes_while_narrow_preserve_the_unclipped_cursor(self):
+        terminal = self.widget
+        terminal.resize(1000, 300)
+        self.focus_terminal()
+        text = "A" * (terminal.screen.columns - 10) + "suffix"
+        terminal.feed(text)
+        terminal.resize(300, 300)
+        self.assertLess(terminal.screen.columns, len(text))
+        terminal.feed("\x1b[0m\x1b[3")
+        terminal.feed("1m")
+        terminal.resize(1000, 300)
+        terminal.feed("!")
+        self.assertEqual(self.screen_text(), text + "!")
+
+    def test_alternate_resize_moves_selection_and_find_or_clears_lost_matches(self):
+        terminal = self.widget
+        terminal.resize(800, 400)
+        self.focus_terminal()
+        results = []
+        terminal.find_status.connect(results.append)
+        terminal.feed("\x1b[?1049h" + "\r\n".join(f"row{i:03}" for i in range(terminal.screen.lines)))
+        terminal.find_text("row003")
+        self.finish_find()
+        terminal.resize(800, 400 - terminal._cell_height)
+        self.assertEqual(terminal.selected_text(), "row003")
+        self.assertEqual(terminal._find_match[0], (2, 0))
+        terminal.find_text("row005")
+        terminal.resize(800, 400 - 2 * terminal._cell_height)
+        self.finish_find()
+        self.assertEqual(terminal.selected_text(), "row005")
+        terminal.resize(800, 400 - 6 * terminal._cell_height)
+        self.assertIsNone(terminal._find_match)
+        self.assertEqual(terminal.selected_text(), "")
+        self.assertEqual(results[-1], "")
+        self.assertEqual(terminal.history_count, 0)
+
     def test_edit_at_smaller_width_cannot_bring_back_hidden_output(self):
         terminal = self.widget
         terminal.resize(900, 300)

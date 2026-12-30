@@ -279,7 +279,7 @@ class DiskScreen(pyte.Screen):
     def resize(self, lines=None, columns=None, *, view=False):
         new_lines, new_columns = lines or self.lines, columns or self.columns
         if (new_lines, new_columns) == (self.lines, self.columns):
-            return
+            return 0
         # Consume unused rows below the cursor before moving visible content into
         # history. If rows must leave the top, move the cursor with their content.
         last_used = self.cursor.y
@@ -313,6 +313,7 @@ class DiskScreen(pyte.Screen):
         self.lines, self.columns = new_lines, new_columns
         self.set_margins()
         self.dirty.update(range(self.lines))
+        return top_drop
 
     def save_cursor(self):
         # DECSC has one saved cursor. A remote peer cannot grow a cursor stack.
@@ -455,6 +456,7 @@ class DiskScreen(pyte.Screen):
 
 
 class TerminalStream(pyte.Stream):
+    _STYLES = re.compile(r"(?:\x1b\[[0-9;]*m)*")
     csi = dict(pyte.Stream.csi, S="scroll_up", T="scroll_down", b="repeat_character")
     events = pyte.Stream.events | {"scroll_up", "scroll_down", "repeat_character"}
     _CSI = re.compile(r"(?:\x1b\[|\x9b)(\??)([0-9;]*)([@-~])")
@@ -560,8 +562,11 @@ class TerminalStream(pyte.Stream):
                         output.append(self._control_buffer)
                 self._control_state, self._control_buffer = "text", ""
                 self._control_discard = False
-        if output:
-            super().feed("".join(output))
+        parsed = "".join(output)
+        # Test complete parsed controls, even when an SGR spans reads.
+        self.style_only = self._STYLES.fullmatch(parsed) is not None
+        if parsed:
+            super().feed(parsed)
 
 
 def _windows_altgr_text(event: QKeyEvent) -> str:
@@ -633,6 +638,7 @@ class TerminalWidget(QAbstractScrollArea):
         self.store, self.session_id = store, session_id
         self._history_count = store.line_count(session_id)
         self._connected = False
+        self._connection_epoch = 0
         self._selection_start = self._selection_end = None
         self._unclipped_cursor = None
         self._top_line = 0
@@ -716,17 +722,32 @@ class TerminalWidget(QAbstractScrollArea):
             self._last_error = message
             self.failed.emit(message)
 
-    def feed(self, text: str, seconds=None) -> str:
+    def feed(self, text: str, seconds=None, *, columns=None) -> str:
         """Draw received text. With a time limit, return the part there was no time for."""
         deadline = None if seconds is None else time.monotonic() + seconds
 
-        def draw():
+        def draw_block():
             nonlocal text
             while text:
                 part, text = text[:self._SLICE], text[self._SLICE:]
                 self.stream.feed(part)
+                if not self.stream.style_only:
+                    self._unclipped_cursor = None
                 if deadline is not None and time.monotonic() >= deadline:
                     return
+
+        def draw():
+            # The device may already have erased or wrapped a row at the
+            # previous width. Replay at that width without resizing the link.
+            current = self.screen.columns
+            if columns is None or columns == current:
+                draw_block()
+                return
+            self._resize_view(columns, self.screen.lines)
+            try:
+                draw_block()
+            finally:
+                self._resize_view(current, self.screen.lines)
 
         self._change(draw)
         return text
@@ -734,18 +755,19 @@ class TerminalWidget(QAbstractScrollArea):
     def start_session(self):
         """Separate a new connection from whatever the previous one left on screen."""
         self.stream.restart()
+        self._unclipped_cursor = None
         self._change(self.screen.start_session)
 
     def _change(self, draw):
         follow = self._top_line >= self._logical_maximum
         old_alternate = self.screen.alternate
-        self._unclipped_cursor = None
         with self._changing_screen():
             draw()
         if old_alternate != self.screen.alternate:
             self._selection_start = self._selection_end = None
             self.cancel_find()
             self._find_match = None
+            self.find_status.emit("")
             follow = True
         self._update_range(follow)
         self.viewport().update()
@@ -755,6 +777,7 @@ class TerminalWidget(QAbstractScrollArea):
         return self._connected
 
     def set_connected(self, connected: bool):
+        self._connection_epoch += 1
         self._connected = connected
         if connected:
             self._last_error = None  # The same failure must stop this connection too.
@@ -905,15 +928,40 @@ class TerminalWidget(QAbstractScrollArea):
         if (columns, lines) != (self.screen.columns, self.screen.lines):
             follow = self._top_line >= self._logical_maximum
             with self._changing_screen():
-                # Rows leaving the normal screen go to history at the same
-                # absolute indices, so selection and an active search stay valid.
-                if not self.screen.alternate and self._unclipped_cursor is None:
-                    self._unclipped_cursor = self.screen.cursor.x
-                self.screen.resize(columns=columns, lines=lines, view=True)
-                if self._unclipped_cursor is not None:
-                    self.screen.cursor.x = min(self._unclipped_cursor, columns)
+                self._resize_view(columns, lines)
             self._update_range(follow)
             self.resized.emit(columns, lines)
+
+    def _resize_view(self, columns, lines):
+        if not self.screen.alternate:
+            # Normal rows retain their absolute indices when saved to history.
+            x = self._unclipped_cursor if self._unclipped_cursor is not None else self.screen.cursor.x
+            self.screen.resize(columns=columns, lines=lines, view=True)
+            self.screen.cursor.x = min(x, columns)
+            self._unclipped_cursor = x if x > columns else None
+            return
+
+        # Alternate rows are discarded, so move both ends with the text.
+        self._unclipped_cursor = None
+        old_columns = self.screen.columns
+        dropped = self.screen.resize(columns=columns, lines=lines, view=True)
+
+        def remap(points):
+            if not points or any(not 0 <= row - dropped < lines or col > columns for row, col in points):
+                return None
+            if columns < old_columns and points[0][0] != points[1][0]:
+                return None
+            return tuple((row - dropped, col) for row, col in points)
+
+        if self._selection():
+            selection = remap((self._selection_start, self._selection_end))
+            self._selection_start, self._selection_end = selection or (None, None)
+        if self._find_match:
+            self._find_match = remap(self._find_match)
+            if not self._find_match:
+                self.find_status.emit("")
+        if self._find_state:
+            self.find_text(self._find_query, self._find_state["backwards"])
 
     def focusNextPrevChild(self, next):
         return False
@@ -961,9 +1009,10 @@ class TerminalWidget(QAbstractScrollArea):
     def paste(self):
         if not self._connected or not self.accepts_input():
             return
+        epoch = self._connection_epoch
         text = QApplication.clipboard().text().replace("\r\n", "\n").replace("\r", "\n")
         # A platform clipboard request can process events while waiting for its owner.
-        if not text or not self._connected or not self.accepts_input():
+        if not text or epoch != self._connection_epoch or not self._connected or not self.accepts_input():
             return
         if self.screen.bracketed_paste:
             # Clipboard text must not be able to end the paste and run as input.
@@ -1171,6 +1220,7 @@ class TerminalWidget(QAbstractScrollArea):
         event.accept()
 
     def contextMenuEvent(self, event):
+        epoch = self._connection_epoch
         menu = QMenu(self)
         copy = menu.addAction("Copy selection", self.copy_selection)
         copy.setEnabled(bool(self._selection() and self._selection_start != self._selection_end))
@@ -1182,6 +1232,6 @@ class TerminalWidget(QAbstractScrollArea):
         menu.addSeparator()
         menu.addAction("Jump to live output", lambda: self.scroll_to_line(self._logical_maximum))
         # A popup temporarily owns keyboard focus. Recheck the original target after dismissal.
-        if menu.exec(event.globalPos()) is paste:
+        if menu.exec(event.globalPos()) is paste and epoch == self._connection_epoch:
             self.paste()
         menu.deleteLater()

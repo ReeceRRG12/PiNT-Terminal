@@ -131,6 +131,11 @@ async def test_immediate_reconnect_waits_for_disconnect_to_finish(console, monke
     await run_worker(worker)
     opener.return_value.close.assert_called_once()
     start.assert_not_called()
+    # A delayed notification from an earlier run cannot consume our retry.
+    worker._restart_after_finish()
+    start.assert_not_called()
+    assert worker._stop.is_set()
+    monkeypatch.setattr(worker, "isRunning", lambda: False)
     worker._restart_after_finish()
     start.assert_called_once()
     assert not worker._stop.is_set()

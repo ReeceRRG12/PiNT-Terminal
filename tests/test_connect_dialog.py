@@ -1,6 +1,7 @@
 """Synthetic workspaces for the external connection confirmation."""
 
 from copy import deepcopy
+from dataclasses import replace
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -8,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMessageBox
 
 from pint_terminal.connect_dialog import ConnectDialog
 from pint_terminal.handoff import ConnectRequest
@@ -103,6 +104,51 @@ def test_switching_back_to_manual_cannot_leave_saved_details(form):
     host = dialog.host()
     assert (host.username, host.password, host.key_path, host.port) == ("operator", " typed", "", 2022)
     assert len(dialog.workspace.hosts) == 1 and not dialog.workspace.path.exists()
+
+
+def test_duplicate_names_offer_distinct_logins_without_copying_secrets(form):
+    inherited = Host(name="Core", group="North", address="192.0.2.10", inherit_credentials=True)
+    custom = Host(name="Core", group="North", address="192.0.2.10", username="operator",
+                  password="device-secret", key_path="device.pem")
+    dialog = form(inherited, custom, replace(custom, id="same-user", username="group-user"))
+    assert dialog.profile.currentIndex() == 0
+    titles = [dialog.profile.itemText(i) for i in (1, 2, 3)]
+    assert len(set(titles)) == 3
+    assert "group-user" in titles[0] and "Group" in titles[0]
+    assert "operator" in titles[1] and "Custom" in titles[1]
+    for i in (1, 2, 3):
+        displayed = titles[i - 1] + dialog.profile.itemData(i, Qt.ToolTipRole) + repr(dialog.profile.itemData(i))
+        assert "secret" not in displayed and ".pem" not in displayed
+    dialog.profile.setCurrentIndex(2)
+    dialog.workspace.hosts[1] = replace(custom, password="rotated")
+    dialog.connect_button.click()
+    assert dialog.host().username == "operator" and dialog.host().password == "rotated"
+
+
+def test_identical_logins_require_a_vault_rename_but_other_ports_remain_available(form):
+    host = Host(name="Core", group="North", address="192.0.2.10", username="admin")
+    dialog = form(host, replace(host, id="same", password="different"), replace(host, id="other", port=2222))
+    assert dialog.profile.count() == 2 and "2222" in dialog.profile.itemText(1)
+    assert any("different names in the vault" in w.text() for w in dialog.findChildren(QLabel))
+    assert dialog.host() is None
+
+
+@pytest.mark.parametrize("change", ["user", "group", "source"])
+def test_login_identity_is_rechecked_before_connect(form, monkeypatch, change):
+    host = Host(name="Core", group="North", address="192.0.2.10",
+                username="group-user", inherit_credentials=change == "group")
+    dialog = form(host)
+    dialog.profile.setCurrentIndex(1)
+    if change == "group":
+        dialog.workspace.find_group("North").username = "new"
+    elif change == "user":
+        host.username = "new"
+    else:
+        host.inherit_credentials = True  # The effective username is unchanged.
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    dialog.connect_button.click()
+    assert warnings and dialog.isVisible() and dialog.host() is None
 
 
 def test_ipv6_matches_equivalent_spelling_but_never_another_interface(form):

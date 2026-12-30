@@ -37,8 +37,9 @@ def _place(window, rect):
 class _DisplayWatcher(QTimer):
     """Coalesce display changes, leaving ordinary window moves to the user."""
 
-    def __init__(self, window):
+    def __init__(self, window, fit_on_show):
         super().__init__(window)
+        self.fit_on_show = fit_on_show
         self.setSingleShot(True)
         self.timeout.connect(self.check)
         self.pending = None
@@ -60,12 +61,13 @@ class _DisplayWatcher(QTimer):
 
     def eventFilter(self, window, event):
         kind = event.type()
-        if kind == QEvent.Show and self.pending is not None:
+        if kind == QEvent.Show and (self.fit_on_show or self.pending is not None):
             # Frame margins are only reliable once the native window exists.
+            self.fit_on_show = False
             self.start(0)
         elif kind in (QEvent.WindowStateChange, QEvent.DevicePixelRatioChange):
             self.schedule()
-        elif kind in (QEvent.Move, QEvent.Resize) and self.isActive() and self.pending is None:
+        elif kind in (QEvent.Move, QEvent.Resize) and self.isActive() and self.interval() > 0:
             self.schedule()
         return False
 
@@ -78,9 +80,9 @@ class _DisplayWatcher(QTimer):
             _place(window, rect)
 
 
-def watch_window(window):
+def watch_window(window, *, fit_on_show=False):
     """Keep one watcher per top-level window, destroyed with its parent."""
-    return window.findChild(_DisplayWatcher, options=Qt.FindDirectChildrenOnly) or _DisplayWatcher(window)
+    return window.findChild(_DisplayWatcher, options=Qt.FindDirectChildrenOnly) or _DisplayWatcher(window, fit_on_show)
 
 
 def restore_position(window, value):

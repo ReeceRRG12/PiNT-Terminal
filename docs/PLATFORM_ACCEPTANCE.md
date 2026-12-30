@@ -1,5 +1,16 @@
 # Platform acceptance
 
+## 0.8.1 regression checks
+
+The full macOS offscreen run on 29 December 2026 passed **750 tests and 58 subtests** in 139.08 seconds. Two tests require Windows alternate data streams and were skipped. The focused run passed 107 tests and 58 subtests. Both runs used isolated workspaces and synthetic equipment.
+
+- **Reconnect and recording** · Delayed Qt notifications and repeated reconnects left one worker. Clipboard reads and terminal replies could not cross a connection change. A write failure just before close remained visible. Saving a workspace copy or choosing to close it did not dismiss warnings for incomplete recordings.
+- **Resizing** · Checked a progress line queued before a split, style changes while narrow and selection and Find on a shrinking alternate screen. The split and dock check compared both 160-line streams with their reopened encrypted recordings.
+- **Separate windows** · Checked cancelled and accepted application Quit, Dock all after restoring a collapsed group, initial placement in a small work area and simulated Windows Ctrl+Shift+N alongside ordinary Ctrl+N.
+- **Saved logins** · Restored tabs and Desktop confirmation distinguished duplicate SSH accounts, rejected stale account choices and used updated passwords. Indistinguishable choices required a vault review.
+
+See the [0.8.1 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.1) for package and Windows results. Physical keyboard and clipboard tests, mixed-scale monitor moves and unplugging, real equipment and a packaged Desktop handoff remain outstanding.
+
 ## 0.8.0 session layout checks
 
 On 29 December 2026 the macOS offscreen suite passed **723 tests and 58 subtests** with two Windows-only skips for alternate data streams. The 22 new session, layout and window geometry checks also passed at simulated 125% scaling. Geometry checks covered 100%, 125%, 150% and 200%.

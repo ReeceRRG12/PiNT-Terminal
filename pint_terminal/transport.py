@@ -618,10 +618,10 @@ class SessionWorker(QThread):
         return self._cols
 
     def _restart_after_finish(self):
-        if self._restart_requested:
-            self._restart_requested = False
-            self._stop.clear()
-            self.start()
+        # A manual retry may have started another run before Qt delivered
+        # finished for the previous one. Leave that run's requests alone.
+        if self._restart_requested and not self.isRunning():
+            self.reconnect()
 
     def run(self):
         self._loop = asyncio.new_event_loop()
@@ -901,6 +901,8 @@ class SessionWorker(QThread):
     def reconnect(self):
         if not self.isRunning():
             self._restart_requested = False
+            self._task = self._attempt = None
+            self._final_status = "Disconnected"
             self._stop.clear()
             self.start()
             return

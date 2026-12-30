@@ -2,7 +2,7 @@
 
 from itertools import count
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QSizePolicy,
@@ -151,9 +151,10 @@ class SessionWindow(QMainWindow):
         super().__init__()
         self.area, self.origin, self.index = area, origin, index
         self.resize(max(620, pane.width()), max(400, pane.height()))
-        watch_window(self)
+        watch_window(self, fit_on_show=True)
         # Windows would otherwise treat e.g. Ctrl+Shift+J as a line feed.
-        for key in ("Shift+J", "Shift+S", "Shift+Left", "Shift+Right", "PgUp", "PgDown", "Tab", "Shift+Tab"):
+        for key in ("Shift+J", "Shift+N", "Shift+S", "Shift+Left", "Shift+Right",
+                    "PgUp", "PgDown", "Tab", "Shift+Tab"):
             shortcut(self, "Tab controls", f"Ctrl+{key}", lambda: None)
         self.install(pane)
 
@@ -179,6 +180,7 @@ class SessionArea(QWidget):
         self.main = main
         self.numbers = count(1)
         self.detached = {}
+        self._watching_quit = False
         self.swap_button = button("Swap sides", self.swap_sides)
         hint(self.swap_button, "Ctrl+Shift+S")
         self.windows_button = button("Windows")
@@ -216,6 +218,24 @@ class SessionArea(QWidget):
         shortcut(self, "Move divider right", "Ctrl+Shift+Right", lambda: self.adjust_split(40))
         QApplication.instance().focusChanged.connect(self.focus_changed)
         self.refresh()
+
+    def watch_quit(self):
+        if self._watching_quit != bool(self.detached):
+            self._watching_quit = bool(self.detached)
+            app = QApplication.instance()
+            if self._watching_quit:
+                app.installEventFilter(self)
+            else:
+                app.removeEventFilter(self)
+
+    def eventFilter(self, receiver, event):
+        # Qt Quit closes top-level windows in arbitrary order. Resolve the
+        # workspace first so a cancelled Quit cannot dock any of its windows.
+        if event.type() == QEvent.Quit and receiver is QApplication.instance():
+            if self.main.closing_workspace or not self.main.close():
+                event.ignore()
+                return True
+        return False
 
     def make_tabs(self):
         tabs = QTabWidget()
@@ -296,6 +316,7 @@ class SessionArea(QWidget):
         return self.second if group is self.first else self.first
 
     def refresh(self):
+        self.watch_quit()
         groups = [tabs for tabs in (self.first, self.second) if tabs.count()]
         self.first.setVisible(bool(self.first.count()))
         self.second.setVisible(bool(self.second.count()))
@@ -396,21 +417,28 @@ class SessionArea(QWidget):
         window.deleteLater()
         return window
 
-    def dock(self, pane):
+    def dock(self, pane, *, fallback_start=None):
         if pane not in self.detached or self.main.closing_workspace:
             return False
         window = self.take_window(pane)
         target = window.origin if window.origin.count() else self.surviving_group()
-        self.insert(pane, target, window.index if target is window.origin else -1)
+        index = window.index
+        if target is not window.origin:
+            index = -1 if fallback_start is None else fallback_start + window.index
+        self.insert(pane, target, index)
         self.main.show_page(1)
         self.bring_forward(self.main)
         pane.focus_view()
         return True
 
     def dock_all(self):
-        # An index records the position at removal, after earlier tabs had left.
-        for pane in reversed(list(self.detached)):
-            self.dock(pane)
+        # Undo removals in reverse within each group. Restore the surviving
+        # group first so the collapsed group's indices follow its last tab.
+        for origin in sorted((self.first, self.second), key=lambda tabs: not tabs.count()):
+            start = self.surviving_group().count()
+            for pane, window in reversed(list(self.detached.items())):
+                if window.origin is origin:
+                    self.dock(pane, fallback_start=start)
 
     @staticmethod
     def bring_forward(window):
@@ -443,3 +471,4 @@ class SessionArea(QWidget):
             window.hide()
             window.deleteLater()
         self.detached.clear()
+        self.watch_quit()

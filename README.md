@@ -2,6 +2,13 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
+**Version 0.8.1** fixes 11 issues with session handling, window layout and saved logins.
+
+- Repeated reconnects keep one worker. A delayed paste or terminal reply cannot pass to a new connection. Each incomplete recording gets its own warning, including when a write fails just before closing.
+- Cancelling Quit keeps separate windows in place. New windows fit the available display area, **Dock all** keeps tab order when a column has disappeared and the Windows **New device** shortcut no longer sends a control character from a separate window.
+- Pending output uses its original width. A change of text style while a window is narrow preserves the cursor column. On an alternate screen, Find and selection follow rows that survive resizing and clear when their text is lost.
+- The Desktop confirmation and restored sessions distinguish matching SSH logins and recheck the account before connecting.
+
 **Version 0.8.0** adds two resizable groups of tabs, pop-out windows and an optional saved layout. A running session keeps its connection, encrypted recording, history, selection and Find when you move it. Tab numbers distinguish identical names, ampersands display correctly and the input marker follows keyboard focus. Saved layouts reopen disconnected.
 
 **Version 0.7.6** accepts SSH and Telnet requests from compatible versions of PiNT Desktop, protects open workspaces and existing transcript exports, rechecks import destinations and handles short or cancelled downloads. It also corrects terminal cursor replies, character repeats and wide text edits.
@@ -12,10 +19,10 @@ PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Teln
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.8.0](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.0).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.8.1](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.1).
 
-- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.8.0-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.0/PiNT-Terminal-0.8.0-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows x64** · Download and run [PiNT-Terminal-0.8.0-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.0/PiNT-Terminal-0.8.0-Windows-x64.exe). This standalone executable includes Python and its runtime.
+- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.8.1-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.1/PiNT-Terminal-0.8.1-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows x64** · Download and run [PiNT-Terminal-0.8.1-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.1/PiNT-Terminal-0.8.1-Windows-x64.exe). This standalone executable includes Python and its runtime.
 
 The Windows executable is unsigned. The Mac app uses an ad hoc signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
@@ -63,6 +70,8 @@ Choose **Pop out** and move the window to the other screen. **Dock back** or the
 
 The **Windows** menu in the main window can show or dock any separate window. Use **Dock all** if all your sessions are elsewhere. PiNT checks the available display area when a monitor disappears or its scale changes. **Lock & close** in the main window covers all sessions. Wait for any active file transfer to finish first. Cancelling the disconnect or workspace save prompt leaves the windows and connections in place. If the final recording update fails after you approve disconnection, cancelling keeps the windows open. Use **Reconnect** on any stopped sessions.
 
+In 0.8.1, **Save a copy** and **Close anyway** in a workspace save prompt apply only to the workspace. Check each separate **Recording not finished** warning before closing. A copy of the workspace does not include recordings.
+
 | Action | macOS | Windows |
 | --- | --- | --- |
 | Split or move the current tab across | Cmd+Shift+M | Ctrl+Shift+M |
@@ -78,6 +87,8 @@ The **Windows** menu in the main window can show or dock any separate window. Us
 Choose **Save layout** to take a snapshot in the encrypted workspace. Save again to replace it. **Forget layout** removes the snapshot and leaves the current sessions alone. Without a snapshot, PiNT keeps the usual window size and last page.
 
 On the next unlock, PiNT restores the columns, tab order, selected tabs and window positions as disconnected placeholders. Check the displayed device and choose **Connect** on each one you want to use. PiNT reads the current saved device and uses the usual SSH host key checks. A removed device or one-off quick connection, including a Desktop request, gets an unavailable slot. Open it again from the vault or make another quick connection.
+
+In 0.8.1, if two SSH profiles have the same name, group and address, check the username, credential source and port. If these still look identical, give the devices different names in the vault. The same check applies when you choose a saved login for a PiNT Desktop request. Passwords and key paths stay out of the labels and the layout.
 
 The layout contains device references and positions only. It excludes credentials, terminal output, typed commands and search text. Encrypted workspace backups include the snapshot. To keep imported layouts manageable, a saved layout can contain up to 128 tabs per side and 32 separate windows.
 
@@ -231,7 +242,7 @@ Typed input is not recorded separately. Any text echoed by the remote device, in
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.8.0 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.8.1 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.

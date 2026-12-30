@@ -11,6 +11,7 @@ import posixpath
 import queue
 import sys
 import tempfile
+import threading
 import time
 
 from asyncssh import PermissionDenied
@@ -188,7 +189,8 @@ class Job(QThread):
 
 class SessionPane(SessionView):
     _DRAW_SECONDS = 0.01
-    storage_error = Signal(str)
+    connection_status = Signal(str, object)
+    storage_error = Signal()
 
     def __init__(self, main, host, demo=False, *, demo_end=None):
         super().__init__(main, host)
@@ -197,15 +199,20 @@ class SessionPane(SessionView):
         self.worker = None
         self.closed_record = False
         self.recording_error = None
+        self._pending_recording_failure = queue.Queue(maxsize=1)
         self._closing = False
         self._connection_requested = False
+        self._connection_lock = threading.Lock()
+        self._connection = self._shown_connection = None
+        self._drawing = False
+        self.connection_status.connect(self.status_changed)
         self.approval_reconnect_timer = QTimer(self)
         self.approval_reconnect_timer.setSingleShot(True)
         self.approval_reconnect_timer.setInterval(200)
         self.approval_reconnect_timer.timeout.connect(self.reconnect)
         self._output_queue = queue.Queue(maxsize=16)
         self._undrawn = ""
-        self.storage_error.connect(self.recording_failed)
+        self.storage_error.connect(self._take_recording_failure)
         self.output_timer = QTimer(self)
         self.output_timer.setInterval(16)
         self.output_timer.timeout.connect(self.drain_output)
@@ -335,27 +342,45 @@ class SessionPane(SessionView):
         # so closing a window cannot discard output waiting for the GUI event loop.
         self.worker.output.connect(self.enqueue_output, Qt.DirectConnection)
         self.worker.status.connect(self.enqueue_connection, Qt.DirectConnection)
-        self.worker.status.connect(self.status_changed)
         self.worker.error.connect(self.show_error)
         self.worker.host_key.connect(self.unknown_key)
         self.worker.changed_host_key.connect(self.changed_key)
         self.worker.ended.connect(self.ended)
-        self.terminal.input_ready.connect(self.worker.send)
+        self.terminal.input_ready.connect(self.send_input)
         self.terminal.resized.connect(self.worker.resize)
         self.worker.resize(self.terminal.screen.columns, self.terminal.screen.lines)
         self.worker.start()
 
+    def send_input(self, data):
+        # The worker may already have moved on while a GUI event or a block of
+        # output was waiting. Never reply to an old query on the new connection.
+        expected = self._draw_connection if self._drawing else self._shown_connection
+        # Keep the check and the worker's capture of its writer together. A
+        # worker announces Connecting before installing a different writer.
+        with self._connection_lock:
+            if expected is not None and self._connection_requested and expected is self._connection:
+                self.worker.send(data)
+
     def enqueue_output(self, data):
+        connection = self._connection
+        columns = self.worker.columns
         try:
-            self.main.store.append_output(self.session_id, data, self.worker.columns)
+            self.main.store.append_output(self.session_id, data, columns)
         except Exception as exc:
+            # This runs in the transport thread. Closing can join it before Qt
+            # delivers the signal, so keep the first error independently.
+            with suppress(queue.Full):
+                self._pending_recording_failure.put_nowait(str(exc))
             self.worker.disconnect()
-            self.storage_error.emit(str(exc))
+            self.storage_error.emit()
             return
-        self._enqueue(data)
+        self._enqueue((data, columns, connection))
 
     def enqueue_connection(self, status):
-        """Mark where a new connection's output starts. None stands for the marker."""
+        """Invalidate earlier input in the transport thread, before GUI delivery."""
+        with self._connection_lock:
+            connection = self._connection = object() if status == "Connected" else None
+        self.connection_status.emit(status, connection)
         # A serial device doesn't know the port was closed, so its screen carries on.
         if status == "Connected" and self.host.protocol != "serial":
             self._enqueue(None)
@@ -376,14 +401,18 @@ class SessionPane(SessionView):
         while (remaining := deadline - time.monotonic()) > 0:
             if not self._undrawn:
                 try:
-                    self._undrawn = self._output_queue.get_nowait()
+                    block = self._output_queue.get_nowait()
                 except queue.Empty:
                     return
-            if self._undrawn is None:
-                self.terminal.start_session()
-                self._undrawn = ""
-            else:
-                self._undrawn = self.terminal.feed(self._undrawn, remaining)
+                if block is None:
+                    self.terminal.start_session()
+                    continue
+                self._undrawn, self._draw_columns, self._draw_connection = block
+            self._drawing = True
+            try:
+                self._undrawn = self.terminal.feed(self._undrawn, remaining, columns=self._draw_columns)
+            finally:
+                self._drawing = False
 
     def receive(self, data):
         try:
@@ -392,10 +421,11 @@ class SessionPane(SessionView):
         except Exception as exc:
             self.recording_failed(str(exc))
 
-    def status_changed(self, status):
+    def status_changed(self, status, connection):
         # A queued status must never re-enable input after the user disconnects.
         if not self._connection_requested and status != "Disconnected":
             return
+        self._shown_connection = connection
         self.state.setText(self.recording_error or status)
         if status != "Connected":
             self.state.setToolTip(literal(self.state.text()))
@@ -449,6 +479,14 @@ class SessionPane(SessionView):
             self.show_error(str(exc))
         self.main.session_recorded(self.session_id)
 
+    def _take_recording_failure(self):
+        try:
+            error = self._pending_recording_failure.get_nowait()
+        except queue.Empty:
+            return False
+        self.recording_failed(error)
+        return True
+
     def recording_failed(self, error):
         if self.closed_record:
             return
@@ -461,6 +499,7 @@ class SessionPane(SessionView):
 
     def disconnect(self):
         self._connection_requested = False
+        self._connection = None
         self.approval_reconnect_timer.stop()
         if self.worker:
             self.worker.disconnect()
@@ -472,6 +511,9 @@ class SessionPane(SessionView):
 
     def reconnect(self):
         self.approval_reconnect_timer.stop()
+        if self._take_recording_failure():
+            return
+        self._connection = None
         # A tab stays open if closing it, or the window, was started and not completed.
         self.closed_record = self._closing = False
         self.output_timer.start()
@@ -486,15 +528,11 @@ class SessionPane(SessionView):
         self.state.setToolTip("")
         self.indicate_focus(QApplication.focusWidget())
         self._connection_requested = True
-        if self.worker and self.worker.isRunning():
+        # Keep the same worker even between thread runs. Its finished signal may
+        # still be queued with a restart request when the user retries again.
+        if self.worker:
             self.worker.reconnect()
         else:
-            if self.worker:
-                try:
-                    self.terminal.input_ready.disconnect(self.worker.send)
-                    self.terminal.resized.disconnect(self.worker.resize)
-                except RuntimeError:
-                    pass
             self.start()
 
     def stop_and_wait(self):
@@ -503,8 +541,9 @@ class SessionPane(SessionView):
         self.disconnect()
         stopped = not self.worker or self.worker.wait(4000)
         if stopped:
+            self._take_recording_failure()
             self.drain_output()
-            self.main.store.finish_session(self.session_id, "Disconnected")
+            self.main.store.finish_session(self.session_id, self.recording_error or "Disconnected")
             self.output_timer.stop()
             self.closed_record = True
         return stopped
@@ -1078,23 +1117,33 @@ class MainWindow(QMainWindow):
                                     literal(f"Disconnect and close this session?\n\n{pane.details}"),
                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
-        try:
-            stopped = pane.stop_and_wait()
-        except Exception as exc:
-            if not self.close_unfinished(exc):
-                return
-            stopped = True
-        if not stopped:
-            QMessageBox.warning(self, "Session is stopping", "The connection is still closing. Try again in a moment.")
+        if not self.stop_session(pane):
             return
         self.sessions.remove(pane)
         self.session_area.remove(pane)
 
-    def close_unfinished(self, problem):
-        """A recording that cannot be finished must not keep its tab or the window open for good."""
+    def stop_session(self, pane):
+        """Each incomplete recording needs a decision independent of the workspace save."""
+        try:
+            if not pane.stop_and_wait():
+                if self.closing_workspace:
+                    self.statusBar().showMessage("Connections are stopping. Close again in a moment.")
+                else:
+                    QMessageBox.warning(pane.window(), "Session is stopping",
+                                        "The connection is still closing. Try again in a moment.")
+                return False
+        except Exception as exc:
+            problem = f"Could not save the end of the session. {exc}"
+            if pane.recording_error:
+                problem = f"{pane.recording_error}\n{problem}"
+        else:
+            if not pane.recording_error:
+                return True
+            problem = pane.recording_error
         return QMessageBox.question(
-            self, "Recording not finished",
-            f"{problem}\n\nOutput already in the recordings file is kept, but not when or how the session ended. Close anyway?",
+            self if self.closing_workspace else pane.window(), "Recording not finished",
+            literal(f"{pane.details}\n\n{problem}\n\nThis recording may be incomplete. "
+                    "Output already saved is kept. Close anyway?"),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
     def confirm_key(self, host, fingerprint, public_key):
@@ -2007,23 +2056,15 @@ class MainWindow(QMainWindow):
             return
         self.workspace.settings["window_size"] = [self.width(), self.height()]
         self.workspace.settings["last_page"] = self.pages.currentIndex()
-        close_anyway = False
         # Save before disconnecting anything, so that Cancel leaves the sessions running.
         try:
             self.workspace.save()
         except Exception as exc:
             if not self.close_unsaved(str(exc)):
                 return
-            close_anyway = True
         for pane in self.sessions:
-            try:
-                if not pane.stop_and_wait():
-                    self.statusBar().showMessage("Connections are stopping. Close again in a moment.")
-                    return
-            except Exception as exc:
-                if not close_anyway and not self.close_unfinished(exc):
-                    return
-                close_anyway = True
+            if not self.stop_session(pane):
+                return
         if self.tftp_server:
             self.tftp_server.stop()
         self.session_area.shutdown()
