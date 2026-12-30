@@ -2,7 +2,7 @@
 
 ## 0.8.2 regression checks
 
-On 30 December 2026 the full macOS offscreen suite passed **758 tests and 64 subtests** with two skips for Windows alternate data streams. The session, layout, geometry and terminal checks also passed at simulated 125% scaling. Each fix has a test that failed on 0.8.1. All runs used isolated workspaces and synthetic equipment.
+On 30 December 2026 the full macOS offscreen suite passed **762 tests and 64 subtests** with two skips for Windows alternate data streams. The session, layout, geometry and terminal checks also passed at simulated 125% scaling. Each fix has a test that failed on 0.8.1. All runs used isolated workspaces and synthetic equipment.
 
 - **Narrowed panes** · Compared the pixels past the last column for live and scrolled-back rows, including a wide character cut by the edge. Copied rows kept their full text. A real macOS window at 2x scaling was clean too.
 - **Late output** · Compared 1,200 random sequences with a scroll region against a terminal that was never resized. On 0.8.1, 103 differed. None do in 0.8.2. A change of height, a 132-column request and a reset still clear the region.
@@ -10,7 +10,7 @@ On 30 December 2026 the full macOS offscreen suite passed **758 tests and 64 sub
 - **Restored logins** · A second login with another port or username no longer blocked a waiting tab. A changed account and an indistinguishable login were still refused.
 - **Memory** · Sessions listed in the Windows menu were released after closing.
 
-The hosted Windows x64 suite passed **749 tests and 64 subtests** with 11 skips. See the [validation matrix](VALIDATION.md) and [0.8.2 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.2) for package evidence and outstanding field checks.
+The hosted Windows x64 suite passed **753 tests and 64 subtests** with 11 skips. See the [validation matrix](VALIDATION.md) and [0.8.2 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.2) for package evidence and outstanding field checks.
 
 ## 0.8.1 regression checks
 
