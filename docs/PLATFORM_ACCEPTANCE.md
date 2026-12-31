@@ -12,7 +12,7 @@ On 31 December 2026 the full macOS offscreen suite passed **837 tests and 64 sub
 - **Older versions** · The 0.7.6 code opened, read and added to a workspace after deletions, and imported exports made with and without recordings.
 - **Screens** · The Recordings page and both questions were readable in all four colour schemes at 1100 × 720 on macOS. The new tests also passed in a real Mac window. Nothing was cut off at simulated 125% scaling.
 
-See the [validation matrix](VALIDATION.md) and [0.8.4 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.4) for package evidence and outstanding field checks.
+The hosted Windows x64 suite passed **828 tests and 64 subtests** with 11 skips. Native Windows checks at 125% scaling selected two recordings with Ctrl, kept them after **No** and deleted them after **Yes**. That took 1.4 seconds, and the recordings file went down by 48 MB. Both questions fitted the screen, and exports with and without recordings held the right files. See the [validation matrix](VALIDATION.md) and [0.8.4 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.4) for package evidence and outstanding field checks.
 
 ## 0.8.3 regression checks
 
@@ -27,7 +27,7 @@ On 30 December 2026 the full macOS offscreen suite passed **816 tests and 64 sub
 - **Downloads** · Marked on the Mac's own disk and on a FAT32 disk image. A disk that refuses the mark did not stop the download.
 - **Real switches** · After release, the Mac app worked over SSH with a Cisco switch and a Ruckus switch.
 
-The hosted Windows x64 suite passed **807 tests and 64 subtests** with 11 skips. Native Windows checks at 125% scaling pasted several lines from the Windows clipboard, which were sent only after approval. See the [validation matrix](VALIDATION.md) and [0.8.3 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.3) for package evidence and outstanding field checks.
+The hosted Windows x64 suite passed **807 tests and 64 subtests** with 11 skips. Native Windows checks at 125% scaling pasted several lines from the Windows clipboard, which were sent only after approval. See the [0.8.3 validation matrix](https://github.com/ReeceRRG12/PiNT-Terminal/blob/23495b20dde33f44bbbe0423a26470cedd7f09e1/docs/VALIDATION.md) and [0.8.3 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.3) for package evidence and outstanding field checks.
 
 ## 0.8.2 regression checks
 

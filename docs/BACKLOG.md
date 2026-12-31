@@ -4,7 +4,7 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
-Version 0.8.4 adds deleting recordings, from the full list or a search, and a choice to leave recordings out of an export. On Windows, check both questions at 125% scaling, how long a large deletion takes on a slow disk and that the recordings file gets smaller afterwards.
+Version 0.8.4 adds deleting recordings, from the full list or a search, and a choice to leave recordings out of an export. Check how long a large deletion takes on a slow or network disk.
 
 Version 0.8.3 fixes seven findings from a security review of 0.8.2. A device whose SSH host key has changed type now gets the usual old and new key question. PiNT refuses easily guessed new passphrases, asks before pasting several lines, shows names as plain text everywhere, clears an interrupted transcript export at the next launch, marks downloads and keeps passwords out of printed profiles. On Windows, check the paste question at 125% scaling and the mark on a downloaded file. Replace a real switch with one that uses another type of host key.
 
