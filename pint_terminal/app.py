@@ -15,7 +15,7 @@ import threading
 import time
 
 from asyncssh import PermissionDenied
-from PySide6.QtCore import Qt, QThread, Signal, QSignalBlocker, QTimer, QSettings, QSize, QUrl, QItemSelectionModel
+from PySide6.QtCore import Qt, QThread, Signal, QSignalBlocker, QTimer, QSettings, QSize, QUrl, QItemSelection, QItemSelectionModel, QModelIndex
 from PySide6.QtGui import QFont, QCloseEvent, QAction, QKeySequence, QIcon, QDesktopServices, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QLineEdit,
@@ -79,6 +79,18 @@ def put_row(widget, values, data=None):
 def selected_data(widget):
     row = widget.currentRow()
     return widget.item(row, 0).data(Qt.UserRole) if row >= 0 and widget.item(row, 0) else None
+
+
+def selected_ids(widget):
+    rows = sorted(index.row() for index in widget.selectionModel().selectedRows())
+    return [widget.item(row, 0).data(Qt.UserRole) for row in rows]
+
+
+def recording_names(records):
+    names = [f"{record['name']}, started {start_time(record)}" for record in records[:10]]
+    if len(records) > 10:
+        names.append(f"and {len(records) - 10} more")
+    return "\n".join(names)
 
 
 def start_time(record):
@@ -1281,17 +1293,18 @@ class MainWindow(QMainWindow):
         for column, width in enumerate([180, 200]):
             self.archive_results.horizontalHeader().setSectionResizeMode(column, QHeaderView.Interactive)
             self.archive_results.setColumnWidth(column, width)
+        self.archive_results.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.archive_results.itemSelectionChanged.connect(self.open_archive_result)
         self.archive_results.hide()
         layout.addWidget(self.archive_results, 2)
         self.records = table(["HOST", "PROTOCOL", "STARTED", "STATUS"])
         self.records.setItemDelegateForColumn(1, ProtocolDelegate(self.records))
+        self.records.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.records.itemSelectionChanged.connect(self.read_record)
         layout.addWidget(self.records, 2)
         self.record_view = RecordingView()
         self.record_view.setReadOnly(True)
         self.record_view.setFont(QFont("Menlo" if sys.platform == "darwin" else "Consolas", 12))
-        self.record_view.setPlaceholderText("Select a session to read its recorded output.")
         self.record_view.find_requested.connect(self.show_record_find)
         self.record_view.match_found.connect(self.show_record_match)
         self.record_view.status.connect(self.statusBar().showMessage)
@@ -1300,6 +1313,9 @@ class MainWindow(QMainWindow):
         tools.addWidget(button("Copy", self.record_view.copy, glyph="copy"))
         tools.addWidget(button("Find…", self.show_record_find, glyph="search"))
         tools.addStretch()
+        self.record_delete = button("Delete recording", self.delete_records, glyph="delete", kind="danger")
+        self.record_delete.setToolTip("Select several with Shift or " + ("Cmd" if sys.platform == "darwin" else "Ctrl") + ".")
+        tools.addWidget(self.record_delete)
         layout.addLayout(tools)
         self.record_find_bar = QWidget()
         search = QHBoxLayout(self.record_find_bar)
@@ -1336,10 +1352,11 @@ class MainWindow(QMainWindow):
         row.addWidget(self.record_next)
         row.addWidget(self.record_position)
         row.addStretch()
-        row.addWidget(button("Export raw transcript", self.export_record, glyph="export"))
+        self.record_export = button("Export raw transcript", self.export_record, glyph="export")
+        row.addWidget(self.record_export)
         row.addWidget(button("Refresh", self.refresh_records, glyph="refresh"))
         layout.addLayout(row)
-        self.record_offset = 0
+        self.read_record()
 
     def cancel_archive_search(self):
         self.archive_timer.stop()
@@ -1353,6 +1370,7 @@ class MainWindow(QMainWindow):
             self.archive_results.hide()
             self.archive_results.setRowCount(0)
             self.records.show()
+            self.update_record_actions()
         self.archive_status.clear()
 
     def toggle_archive_search(self):
@@ -1370,9 +1388,10 @@ class MainWindow(QMainWindow):
             return
         self.refresh_records()
         self.close_record_find()
-        self.records.setCurrentCell(-1, -1)
+        self.select_records([])
         self.records.hide()
         self.archive_results.show()
+        self.update_record_actions()
         self.archive_query.setFocus()
         # Sessions can start or end during a search, so do not rely on list rows.
         self.archive_sessions = [
@@ -1391,11 +1410,7 @@ class MainWindow(QMainWindow):
             result = next(self.archive_task)
         except StopIteration:
             self.cancel_archive_search()
-            count = self.archive_results.rowCount()
-            text = f"{count} matching recording{'s' if count != 1 else ''}" if count else "No matches"
-            if self.archive_unreadable:
-                text += f" • {self.archive_unreadable} could not be read"
-            self.archive_status.setText(text)
+            self.show_match_count()
             return
         except Exception as exc:
             self.cancel_archive_search()
@@ -1413,14 +1428,25 @@ class MainWindow(QMainWindow):
             self.archive_results.item(self.archive_results.rowCount() - 1, 2).setToolTip(
                 literal(snippet))
 
+    def show_match_count(self):
+        count = self.archive_results.rowCount()
+        text = f"{count} matching recording{'s' if count != 1 else ''}" if count else "No matches"
+        if self.archive_unreadable:
+            text += f" • {self.archive_unreadable} could not be read"
+        self.archive_status.setText(text)
+
     def open_archive_result(self):
-        session_id = selected_data(self.archive_results)
-        if session_id is None:
+        self.update_record_actions()
+        chosen = selected_ids(self.archive_results)
+        if not chosen:
             return
-        if selected_data(self.records) == session_id:
+        if len(chosen) > 1:
+            self.select_records([])
+            return
+        if self.current_record() == chosen[0]:
             self.read_record()
         else:
-            self.select_record(session_id)
+            self.select_records(chosen)
         self.record_find.setText(self.archive_query.text())
         self.record_find_bar.show()
         self.find_record()
@@ -1441,7 +1467,7 @@ class MainWindow(QMainWindow):
     def show_record_match(self, offset, text, start, end):
         self.record_offset = offset
         self.record_view.show_match(offset, text, start, end)
-        count = self.store.output_count(selected_data(self.records))
+        count = self.store.output_count(self.current_record())
         self.record_position.setText(f"{offset + 1}–{min(count, offset + 100)} / {count} chunks")
         self.record_prev.setEnabled(offset > 0)
         self.record_next.setEnabled(offset + 100 < count)
@@ -1449,40 +1475,115 @@ class MainWindow(QMainWindow):
     def refresh_records(self):
         self.reset_archive()
         self.update_record_rows()
-        if selected_data(self.records) is not None:
+        if self.current_record() is not None:
             self.reload_record()
-        elif self.records.rowCount():
-            self.records.selectRow(0)
+        elif self.records.rowCount() and not selected_ids(self.records):
+            self.select_records([self.records.item(0, 0).data(Qt.UserRole)])
 
     def session_recorded(self, session_id):
         """Show a session that ended without disturbing any other reading or search."""
         if self.pages.currentIndex() != 2:
             return  # Opening the page reads the list and the selected recording again.
         self.update_record_rows()
-        selected = selected_data(self.records)
-        if selected is None and self.archive_results.isHidden() and self.records.rowCount():
-            self.records.selectRow(0)
-        elif selected == session_id and not self.record_view.busy:
+        if not selected_ids(self.records) and self.archive_results.isHidden() and self.records.rowCount():
+            self.select_records([self.records.item(0, 0).data(Qt.UserRole)])
+        elif self.current_record() == session_id and not self.record_view.busy:
             self.reload_record()
 
     def update_record_rows(self):
-        selected = selected_data(self.records)
+        selected = selected_ids(self.records)
         try:
             records = self.store.list_sessions()
             with QSignalBlocker(self.records):
                 self.records.setRowCount(0)
                 for record in records:
                     put_row(self.records, [record["name"], record["protocol"].upper(), start_time(record), record["status"]], record["id"])
-                if selected is not None:
-                    self.select_record(selected)
+                self.select_records(selected)
         except Exception as exc:
             self.statusBar().showMessage("Could not read recordings: " + str(exc))
+        self.update_record_actions()
 
-    def select_record(self, session_id):
-        for row in range(self.records.rowCount()):
-            if self.records.item(row, 0).data(Qt.UserRole) == session_id:
-                self.records.selectRow(row)
-                return
+    def select_records(self, session_ids):
+        """Select exactly these recordings. selectRow() would follow any modifier key being held."""
+        model, chosen, last = self.records.model(), QItemSelection(), self.records.columnCount() - 1
+        wanted = set(session_ids)
+        rows = [row for row in range(self.records.rowCount()) if self.records.item(row, 0).data(Qt.UserRole) in wanted]
+        for row in rows:
+            chosen.select(model.index(row, 0), model.index(row, last))
+        selection = self.records.selectionModel()
+        selection.setCurrentIndex(model.index(rows[0], 0) if rows else QModelIndex(), QItemSelectionModel.NoUpdate)
+        selection.select(chosen, QItemSelectionModel.ClearAndSelect)
+
+    def current_record(self):
+        """The recording being read. Selecting several, to delete them, shows none."""
+        chosen = selected_ids(self.records)
+        return chosen[0] if len(chosen) == 1 else None
+
+    def selected_recordings(self):
+        return selected_ids(self.records if self.archive_results.isHidden() else self.archive_results)
+
+    def update_record_actions(self):
+        count = len(self.selected_recordings())
+        self.record_delete.setEnabled(count > 0)
+        self.record_delete.setText(f"Delete {count} recordings" if count > 1 else "Delete recording")
+        self.record_export.setEnabled(self.current_record() is not None)
+        self.record_view.setPlaceholderText(f"{count} recordings selected." if count > 1 else "Select a session to read its recorded output.")
+
+    def delete_records(self):
+        chosen = set(self.selected_recordings())
+        # An open tab still saves to its recording, and reads its scrollback from it.
+        in_use = {pane.session_id for pane in self.sessions}
+        try:
+            records = [record for record in self.store.list_sessions() if record["id"] in chosen and record["id"] not in in_use]
+        except Exception as exc:
+            QMessageBox.warning(self, "Cannot delete recordings", str(exc))
+            return
+        kept = len(in_use.intersection(chosen))
+        if not records:
+            if kept:
+                QMessageBox.information(self, "Session still open", "A recording cannot be deleted while its session is open. Close its tab first.")
+            return
+        count = len(records)
+        text = f"Delete the recording of {recording_names(records)}?" if count == 1 else f"Delete these {count} recordings?\n\n{recording_names(records)}"
+        text += "\n\nThis cannot be undone. Exports and backups you have already made keep their copies."
+        if kept:
+            text += f"\n\n{kept} more selected will be kept, because a recording cannot be deleted while its session is open."
+        if QMessageBox.question(self, "Delete recordings", literal(text), QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.record_view.cancel_operation()
+        first = min(index.row() for index in self.records.selectionModel().selectedRows()) if self.records.selectionModel().hasSelection() else 0
+        # A very large recording can take several seconds.
+        self.statusBar().showMessage("Deleting recordings…")
+        self.statusBar().repaint()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            # Shrinking the file would hold up sessions that are still saving.
+            self.store.delete_sessions([record["id"] for record in records], shrink=not self.sessions)
+            error = None
+        except Exception as exc:
+            error = str(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.update_record_rows()
+        left = {self.records.item(row, 0).data(Qt.UserRole) for row in range(self.records.rowCount())}
+        deleted = sum(record["id"] not in left for record in records)
+        if self.archive_results.isHidden():
+            if self.records.rowCount() and not selected_ids(self.records):
+                self.select_records([self.records.item(min(first, self.records.rowCount() - 1), 0).data(Qt.UserRole)])
+        else:
+            with QSignalBlocker(self.archive_results):
+                for row in reversed(range(self.archive_results.rowCount())):
+                    if self.archive_results.item(row, 0).data(Qt.UserRole) not in left:
+                        self.archive_results.removeRow(row)
+                self.archive_results.clearSelection()
+            if "matching" in self.archive_status.text():
+                self.show_match_count()
+        self.read_record()
+        if error:
+            self.statusBar().showMessage("Not every recording was deleted.")
+            QMessageBox.warning(self, "Cannot delete recordings", f"{deleted} of {count} recordings deleted. {error}")
+        else:
+            self.statusBar().showMessage(f"{count} recording{'s' if count != 1 else ''} deleted.")
 
     def reload_record(self):
         """Read the current page again, keeping its position."""
@@ -1496,8 +1597,9 @@ class MainWindow(QMainWindow):
         self.read_record_page(0)
 
     def read_record_page(self, direction):
-        session_id = selected_data(self.records)
+        session_id = self.current_record()
         self.record_view.cancel_operation()
+        self.update_record_actions()
         if not session_id:
             self.record_view.set_record(self.store, None, 0, 0)
             self.record_view.clear()
@@ -1518,7 +1620,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Recording", str(exc))
 
     def export_record(self):
-        session_id = selected_data(self.records)
+        session_id = self.current_record()
         if not session_id:
             return
         path, _ = QFileDialog.getSaveFileName(self, "Export unencrypted transcript", "session.log", "Terminal log (*.log)")
@@ -2047,16 +2149,43 @@ class MainWindow(QMainWindow):
             self.tftp_server = None
             QMessageBox.warning(self, "Cannot start TFTP host", str(exc))
 
+    def include_recordings(self):
+        """Ask what an export should hold. Returns None if it is cancelled."""
+        if not self.records_exist():
+            return True
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle("Export workspace")
+        prompt.setIcon(QMessageBox.Question)
+        prompt.setText("Include recordings in this export?")
+        prompt.setInformativeText("Your devices, saved logins, settings and trusted host keys are always included. Recordings add "
+                                  "everything your devices have shown. Leave them out if someone else will use this file.")
+        include_button = prompt.addButton("Include recordings", QMessageBox.AcceptRole)
+        leave_button = prompt.addButton("Leave them out", QMessageBox.AcceptRole)
+        prompt.setEscapeButton(prompt.addButton(QMessageBox.Cancel))
+        prompt.setDefaultButton(include_button)
+        prompt.exec()
+        prompt.deleteLater()
+        return {include_button: True, leave_button: False}.get(prompt.clickedButton())
+
+    def records_exist(self):
+        try:
+            return bool(self.store.list_sessions())
+        except RecordingError:
+            return True
+
     def export_workspace(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Export encrypted workspace and recordings", self.workspace.path.stem + ".pintbundle", "PiNT portable workspace (*.pintbundle)")
+        recordings = self.include_recordings()
+        if recordings is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export encrypted workspace" + (" and recordings" if recordings else " without recordings"), self.workspace.path.stem + ".pintbundle", "PiNT portable workspace (*.pintbundle)")
         if not path:
             return
         # Every recording is checked, which can take several seconds.
-        self.statusBar().showMessage("Checking and exporting every recording…")
+        self.statusBar().showMessage("Checking and exporting every recording…" if recordings else "Exporting the workspace…")
         self.statusBar().repaint()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            self.workspace.export_bundle(Path(path), self.store)
+            self.workspace.export_bundle(Path(path), self.store, recordings=recordings)
             error = None
         except Exception as exc:
             error = str(exc)
@@ -2066,14 +2195,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Export failed.")
             QMessageBox.warning(self, "Export failed", error)
             return
-        self.statusBar().showMessage("Portable workspace exported. Use the same passphrase to import it on another device.")
+        self.statusBar().showMessage(("Portable workspace exported." if recordings else "Portable workspace exported without recordings.") + " Use the same passphrase to import it on another device.")
         if damaged := self.workspace.left_out_recordings:
-            names = [f"{record['name']}, started {start_time(record)}" for record in damaged[:10]]
-            if len(damaged) > 10:
-                names.append(f"and {len(damaged) - 10} more")
             QMessageBox.warning(self, "Damaged recordings left out",
                                 literal("The workspace was exported without these recordings, because they are damaged:\n\n"
-                                        + "\n".join(names) + "\n\nThey are still in this workspace."))
+                                        + recording_names(damaged) + "\n\nThey are still in this workspace."))
 
     def close_unsaved(self, problem):
         """Offer a way out when the workspace cannot be saved. Without one, only a force quit would close it."""

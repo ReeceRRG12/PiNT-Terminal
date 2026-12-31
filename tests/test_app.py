@@ -848,10 +848,10 @@ def test_one_damaged_recording_leaves_the_rest_usable(window, ui_workspace, noti
     window.show_page(2)
     rows = {window.records.item(row, 0).text(): window.records.item(row, 2).text() for row in range(window.records.rowCount())}
     assert len(rows) == 3 and rows["Damaged recording"] == "Unknown"
-    window.select_record(sessions[2])
+    window.select_records([sessions[2]])
     assert window.record_view.toPlainText() == "interface up\n"
     # The text of the last recording must not appear under the damaged one.
-    window.select_record(sessions[1])
+    window.select_records([sessions[1]])
     assert notices[-1][0] == "Recording" and not window.record_view.toPlainText()
     window.archive_query.setText("interface")
     window.search_archive()
@@ -860,6 +860,7 @@ def test_one_damaged_recording_leaves_the_rest_usable(window, ui_workspace, noti
     assert window.archive_status.text() == "2 matching recordings • 1 could not be read"
 
     exported = tmp_path / "export.pintbundle"
+    monkeypatch.setattr(window, "include_recordings", lambda: True)
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(exported), ""))
     window.export_workspace()
     title, text = notices[-1]
@@ -978,6 +979,7 @@ def test_names_are_never_shown_as_html(window, ui_workspace, notices, monkeypatc
     window.store.append_output(session, "synthetic")
     with window.store.transaction():
         window.store._connection.execute("UPDATE outputs SET payload=? WHERE session_id=?", (b"x" * 40, session))
+    monkeypatch.setattr(window, "include_recordings", lambda: True)
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(tmp_path / "moved.pintbundle"), ""))
     window.export_workspace()
     assert notices[-1][0] == "Damaged recordings left out" and name in shown(notices[-1][1])

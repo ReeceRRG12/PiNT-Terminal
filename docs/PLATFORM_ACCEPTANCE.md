@@ -1,5 +1,19 @@
 # Platform acceptance
 
+## 0.8.4 regression checks
+
+On 31 December 2026 the full macOS offscreen suite passed **837 tests and 64 subtests** with two skips for Windows alternate data streams. All runs used isolated workspaces and invented recordings.
+
+- **Nothing left behind** · After deleting, none of a recording's encrypted rows were in the recordings file or its log. Other recordings were unchanged.
+- **Stopped part way** · Killed the process at 14 different moments and at four exact points while it cleared the log and shrank the file. The workspace opened every time and other recordings were intact. An unfinished recording kept a readable start and could be deleted again.
+- **Live sessions** · A session kept saving while 60 MB and 2,000 small recordings were deleted. It never waited more than 13 ms.
+- **Speed** · 100 MB took 0.7 seconds and 2,000 small recordings 0.4 seconds on Apple Silicon. Shrinking a file with 313 MB left in it took 1.5 seconds.
+- **Low disk space** · On a small disk image, deleting worked with 6 MB free. With 3 MB or less it stopped with a message about disk space and could be repeated later.
+- **Older versions** · The 0.7.6 code opened, read and added to a workspace after deletions, and imported exports made with and without recordings.
+- **Screens** · The Recordings page and both questions were readable in all four colour schemes at 1100 × 720 on macOS. The new tests also passed in a real Mac window. Nothing was cut off at simulated 125% scaling.
+
+See the [validation matrix](VALIDATION.md) and [0.8.4 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.4) for package evidence and outstanding field checks.
+
 ## 0.8.3 regression checks
 
 On 30 December 2026 the full macOS offscreen suite passed **816 tests and 64 subtests** with two skips for Windows alternate data streams. The session, layout, geometry and terminal checks also passed at simulated 125% scaling. New tests for each fix failed on 0.8.2. All runs used isolated workspaces and synthetic equipment.
@@ -11,6 +25,7 @@ On 30 December 2026 the full macOS offscreen suite passed **816 tests and 64 sub
 - **Names** · Tooltips and questions showed HTML in device names, group names and addresses as plain text.
 - **Interrupted export** · Killing the app part way through left a part-file, which the next launch deleted.
 - **Downloads** · Marked on the Mac's own disk and on a FAT32 disk image. A disk that refuses the mark did not stop the download.
+- **Real switches** · After release, the Mac app worked over SSH with a Cisco switch and a Ruckus switch.
 
 The hosted Windows x64 suite passed **807 tests and 64 subtests** with 11 skips. Native Windows checks at 125% scaling pasted several lines from the Windows clipboard, which were sent only after approval. See the [validation matrix](VALIDATION.md) and [0.8.3 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.3) for package evidence and outstanding field checks.
 

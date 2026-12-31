@@ -400,7 +400,8 @@ class Workspace:
             raise VaultError("The original workspace backup could not be saved. "
                              "The workspace has not been upgraded. Check its location and available disk space.") from exc
 
-    def export_bundle(self, destination: str | Path, store: RecordStore | None = None) -> Path:
+    def export_bundle(self, destination: str | Path, store: RecordStore | None = None, *,
+                      recordings: bool = True) -> Path:
         """Export everything that can be imported again. Pass the recordings store if it is open.
 
         Damaged recordings are listed in ``left_out_recordings``.
@@ -414,7 +415,7 @@ class Workspace:
             destination.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="pint-export-") as staging:
                 snapshot = Path(staging) / "sessions.sqlite"
-                if store or self.recordings_path.exists():
+                if recordings and (store or self.recordings_path.exists()):
                     with nullcontext(store) if store else RecordStore(self.recordings_path, self.key, existing_only=True) as source:
                         self.left_out_recordings = source.copy_to(snapshot)
                     if snapshot.stat().st_size > MAX_RECORDINGS_BYTES:

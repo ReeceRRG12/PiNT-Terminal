@@ -14,13 +14,14 @@ Every row covers version 0.8.3. The checks ran on commit [a89039b](https://githu
 | 2026-12-30 | Mac and Windows, simulated peers | SSH, Telnet, serial | synthetic/offline | SSH and Telnet each retained 160 numbered lines in one encrypted recording through split, pop-out, resize and dock. Detached serial reconnect did not replay input. [Session tests](../tests/test_session_moves.py) |
 | 2026-12-30 | Mac and Windows, local test servers | SSH, Telnet, FTP, SFTP, TFTP | synthetic/offline | Checked [host keys and negotiation](../tests/test_transport.py), [file round trips](../tests/test_transfers.py) and [read-only TFTP](../tests/test_tftp.py). |
 | 2026-12-30 | Mac and Windows, sample workspaces | SSH and Telnet handoff, layouts | synthetic/offline | [Desktop requests](../tests/test_desktop_open.py) required confirmation. [Restored layouts](../tests/test_session_layout.py) opened disconnected. |
-| Pending | Mac and Windows, physical devices | SSH, Telnet, serial, FTP, SFTP, TFTP | expected/untested | No model, firmware or USB adapter confirmed for this version. [Field checklist](FIELD_TEST_CHECKLIST.md) |
+| 2026-12-31 | macOS 27.3, Apple Silicon, one Cisco switch and one Ruckus switch | SSH | physical user-confirmed | Both worked in the released app. Dropped connections and pasting were not checked on them. |
+| Pending | Mac and Windows, other physical devices | SSH, Telnet, serial, FTP, SFTP, TFTP | expected/untested | SSH from Windows, Telnet, serial and file transfers have not been tried on real equipment. [Field checklist](FIELD_TEST_CHECKLIST.md) |
 | Pending | Mac and Windows, user desktops | Keyboard, clipboard, displays, packaged Desktop handoff | expected/untested | Mixed scaling, unplugging and the installed app pair remain open. macOS 15.4 is the declared minimum and remains untested. [Manual checks](PLATFORM_ACCEPTANCE.md#manual-acceptance-pending) |
 | N/A | Both platforms | SSH MFA prompts, FTPS, TFTP uploads | unsupported | Outside the [current feature set](../README.md#current-limits). |
 
 ## Field evidence needed
 
-No **physical user-confirmed** result is recorded for 0.8.3. Keep earlier results against the version actually tested. A failed test is useful evidence too.
+One **physical user-confirmed** result is recorded for 0.8.3: SSH from a Mac to a Cisco switch and a Ruckus switch. Keep earlier results against the version actually tested. A failed test is useful evidence too.
 
 Use the [field test checklist](FIELD_TEST_CHECKLIST.md) to identify what you tried. Copy the [results template](FIELD_TEST_CHECKLIST.md#results-template) to record the setup, expected and observed behaviour, and a sanitised source reference. Mark missing details as unknown.
 

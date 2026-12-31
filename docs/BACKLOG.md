@@ -4,6 +4,8 @@ The goal is a complete PiNT terminal and network tools application. This list di
 
 ## Next verified stage
 
+Version 0.8.4 adds deleting recordings, from the full list or a search, and a choice to leave recordings out of an export. On Windows, check both questions at 125% scaling, how long a large deletion takes on a slow disk and that the recordings file gets smaller afterwards.
+
 Version 0.8.3 fixes seven findings from a security review of 0.8.2. A device whose SSH host key has changed type now gets the usual old and new key question. PiNT refuses easily guessed new passphrases, asks before pasting several lines, shows names as plain text everywhere, clears an interrupted transcript export at the next launch, marks downloads and keeps passwords out of printed profiles. On Windows, check the paste question at 125% scaling and the mark on a downloaded file. Replace a real switch with one that uses another type of host key.
 
 Version 0.8.2 fixes five faults found by reviewing 0.7.5 to 0.8.1. On macOS and Windows, check that nothing shows past the right edge of a narrowed terminal, a full-screen program still scrolls in the right place after a pane gets narrower or wider and a host key question opens over the separate window that needs it. Try a restored tab after adding a second SSH login for the same device.
@@ -20,7 +22,7 @@ Version 0.7.5 protects against stale workspace saves, checks for gaps in recordi
 
 Version 0.7.4 fixes four connection faults left from the second review: saved passwords on devices that accept only one of the two kinds of password login they offer, SSH agents that never answer, devices with only a DSA host key, and Telnet devices that close as you type. It still needs a check on real devices.
 
-Version 0.7.3 moves to AsyncSSH 2.25 and connects to older switches that need SHA-1 key exchanges or CBC ciphers. It still needs a check on real switches of that age.
+Version 0.7.3 moves to AsyncSSH 2.25 and connects to older switches that need SHA-1 key exchanges or CBC ciphers. It still needs a check on a wider range of real switches of that age.
 
 Version 0.7.2 fixes 32 bugs from a second full code review. They cover connections, the terminal, recordings, exports, file transfers and closing when the workspace cannot be saved. Some fixes still need a check on real equipment: exporting from a network share and serial flow control on Windows, how switches end a session when they reload, and the Mac app on macOS 15.4.
 
@@ -62,7 +64,7 @@ Version 0.2.0 includes the group/device vault, shared group credentials and devi
 
 ## Replacement features
 
-- Filter the archive by device and date, stream clean text exports; retention/delete controls; timed terminal replay. Search within a complete selected recording and copying its readable transcript are implemented in 0.4.0.
+- Filter the archive by device and date, stream clean text exports; delete recordings automatically after a set time; timed terminal replay. Search within a complete selected recording and copying its readable transcript are implemented in 0.4.0, and deleting recordings by hand in 0.8.4.
 - Reusable credential identities across groups and key management; encrypted key passphrases; keyboard-interactive authentication; explicit host-key management. Group defaults and per-device overrides are implemented in the current source.
 - SSH jump hosts and tunnels; local/remote/dynamic port forwarding.
 - Snippets.

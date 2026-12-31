@@ -93,7 +93,7 @@ def test_stop_requery_refresh_and_close(archive):
 
 def test_another_session_ending_keeps_the_open_page_and_search(archive):
     app, window, sessions = archive
-    window.select_record(sessions[0])
+    window.select_records([sessions[0]])
     window.read_record_page(1)
     page = window.record_view.toPlainText()
     assert window.record_offset == 100

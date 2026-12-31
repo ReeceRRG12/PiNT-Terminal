@@ -130,11 +130,9 @@ def native_v040(window, app, folder):
             window.store.append_output(session, chunk)
         window.store.finish_session(session, "Synthetic acceptance")
     window.show_page(2)
-    for row in range(window.records.rowCount()):
-        if window.records.item(row, 0).data(Qt.UserRole) == session:
-            window.records.selectRow(row)
-            break
-    assert selected_data(window.records) == session
+    # selectRow() would follow the Ctrl key from the last shortcut and could clear the selection.
+    window.select_records([session])
+    assert window.current_record() == session
     assert "row 000" in window.record_view.toPlainText()
     assert "target device" not in window.record_view.toPlainText()
     window.record_view.setFocus()
@@ -303,7 +301,8 @@ def native_v050(window, app, folder):
         assert time.monotonic() < deadline
         QTest.qWait(20)
     assert window.archive_results.rowCount() == 1
-    window.archive_results.selectRow(0)
+    first = window.archive_results.visualItemRect(window.archive_results.item(0, 0)).center()
+    QTest.mouseClick(window.archive_results.viewport(), Qt.LeftButton, Qt.NoModifier, first)
     while window.record_view._task is not None:
         assert time.monotonic() < deadline
         QTest.qWait(20)
@@ -468,6 +467,88 @@ def native_paste(window, app, host):
     pane.deleteLater()
 
 
+def native_deletion(window, app, folder):
+    """Large recordings are deleted only after approval, and an export can leave them all out."""
+    from unittest.mock import patch
+    import zipfile
+    from PySide6.QtCore import QTimer, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from pint_terminal.app import selected_data
+    from pint_terminal.models import Host
+
+    store, errors = window.store, []
+    log = Path(f"{store.path}-wal")
+    line = "GigabitEthernet0/1 is up, line protocol is up"
+    sessions = {}
+    for name, blocks in (("Large recording", 640), ("Small recording", 1), ("Kept recording", 1)):
+        sessions[name] = session = store.start_session(Host(name=name, address="192.0.2.50"))
+        for _ in range(0, blocks, 64):
+            with store.transaction():
+                for _ in range(min(blocks, 64)):
+                    store.append_output(session, f"{line}\r\n" * 1365)
+        store.append_lines(session, [([(line,)], False, False)] * 50 * blocks)
+        store.finish_session(session, "Synthetic acceptance")
+
+    def answer(choice, default, picture, action):
+        def respond():
+            prompt = app.activeModalWidget()
+            try:
+                assert isinstance(prompt, QMessageBox)
+                buttons = {button.text().replace("&", ""): button for button in prompt.buttons()}
+                assert prompt.defaultButton() == buttons[default]
+                space = prompt.screen().availableGeometry()
+                # Qt fits the contents and title bar to the screen, but not the outer border.
+                assert space.contains(prompt.geometry()) and prompt.frameGeometry().top() >= space.top()
+                assert prompt.grab().save(str(EVIDENCE / picture))
+                buttons[choice].click()
+            except Exception as exc:
+                errors.append(exc)
+                if prompt:
+                    prompt.reject()
+        QTimer.singleShot(300, respond)
+        action()
+        assert not errors, errors
+
+    window.resize(1100, 720)
+    window.show_page(2)
+    rows = {window.records.item(row, 0).text(): row for row in range(window.records.rowCount())}
+    for name, modifier in (("Large recording", Qt.NoModifier), ("Small recording", Qt.ControlModifier)):
+        item = window.records.item(rows[name], 0)
+        window.records.scrollToItem(item)
+        QTest.mouseClick(window.records.viewport(), Qt.LeftButton, modifier, window.records.visualItemRect(item).center())
+    assert window.record_delete.text() == "Delete 2 recordings" and not window.record_export.isEnabled()
+    QTest.qWait(100)
+    assert window.grab().save(str(EVIDENCE / "recordings-selected.png"))
+    before = store.path.stat().st_size
+    answer("No", "No", "delete-question.png", window.record_delete.click)
+    assert set(sessions.values()) <= {item["id"] for item in store.list_sessions()}
+    timings = []
+    delete = store.delete_sessions
+
+    def timed(*args, **options):
+        started = time.monotonic()
+        delete(*args, **options)
+        timings.append(time.monotonic() - started)
+
+    with patch.object(store, "delete_sessions", timed):
+        answer("Yes", "No", "delete-question.png", window.record_delete.click)
+    left = {item["id"] for item in store.list_sessions()}
+    assert sessions["Kept recording"] in left and not left & {sessions["Large recording"], sessions["Small recording"]}
+    after = store.path.stat().st_size
+    assert before - after > 40_000_000 and not log.stat().st_size, (before, after, log.stat().st_size)
+    assert selected_data(window.records) in left and line in store.read_output(sessions["Kept recording"], 0, 1)[0]
+    print(f"Deleted {(before - after) / 1e6:.0f} MB in {timings[0]:.1f} seconds, file now {after / 1e6:.1f} MB", flush=True)
+
+    for choice, contents in (("Leave them out", {"workspace.pint"}), ("Include recordings", {"workspace.pint", "sessions.sqlite"})):
+        bundle = Path(folder) / f"{choice}.pintbundle"
+        with patch.object(QFileDialog, "getSaveFileName", lambda *_: (str(bundle), "")):
+            answer(choice, "Include recordings", "export-question.png", window.export_workspace)
+        with zipfile.ZipFile(bundle) as archive:
+            assert set(archive.namelist()) == contents
+    delete([sessions["Kept recording"]])
+
+
 def native_ui():
     import asyncssh
     from PySide6.QtCore import QTimer
@@ -532,6 +613,7 @@ def native_ui():
         assert not errors, errors
         assert captured and window.known_hosts.read_bytes() == previous
         native_paste(window, app, host)
+        native_deletion(window, app, folder)
         native_v040(window, app, folder)
         native_v050(window, app, folder)
         native_v060(app, folder)

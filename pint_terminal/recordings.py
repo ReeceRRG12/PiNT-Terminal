@@ -15,7 +15,7 @@ import os
 from pathlib import Path, PurePath
 import sqlite3
 import threading
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -26,6 +26,8 @@ from .models import Host
 
 
 _PROOF = b"PiNT Terminal recordings v1"
+_ROWS_PER_STEP = 2000
+_WORTH_SHRINKING = 16 * 1024 * 1024
 _TABLES = {"store_meta", "sessions", "outputs", "events", "lines"}
 _SCHEMA = """
 CREATE TABLE store_meta (name TEXT PRIMARY KEY, payload BLOB NOT NULL);
@@ -167,6 +169,8 @@ class RecordStore:
             else:
                 self._connection.execute("PRAGMA journal_mode=WAL")
                 self._connection.execute("PRAGMA synchronous=FULL")
+                # Otherwise deleted rows stay in the file until SQLite needs the space.
+                self._connection.execute("PRAGMA secure_delete=ON")
                 if os.stat in os.supports_dir_fd:  # Windows never lets an open file be moved.
                     with suppress(OSError):
                         self._folder = os.open(self.path.parent, os.O_RDONLY)
@@ -353,6 +357,54 @@ class RecordStore:
                                      "started": "", "ended": None, "status": "Details could not be read"})
         return sorted(sessions, key=lambda session: session["started"], reverse=True)
 
+    def delete_sessions(self, session_ids: Iterable[str], *, shrink: bool = True) -> None:
+        """Delete recordings for good, so that nothing of them is left in the file or its log.
+
+        Small steps let live sessions keep saving, and need only a few megabytes of free disk space.
+        """
+        pending = list(session_ids)
+        try:
+            while pending:
+                with self.transaction():
+                    self._delete_step(pending)
+        finally:
+            self._reclaim(shrink)
+
+    def _delete_step(self, pending: list[str]) -> None:
+        """Delete many small recordings or part of a large one, removing each finished one from the list."""
+        room = _ROWS_PER_STEP
+        while pending and room > 0:
+            session_id = pending[0]
+            # Output takes more space than other rows.
+            for table, weight in (("lines", 1), ("outputs", 10), ("events", 1)):
+                limit = max(1, room // weight)
+                # The newest rows go first, so an interruption never leaves a gap.
+                removed = self._connection.execute(
+                    f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE session_id=? "
+                    "ORDER BY position DESC LIMIT ?)", (session_id, limit)).rowcount
+                room -= removed * weight
+                if removed == limit:
+                    # If the next step never happens, the list says why the recording is incomplete.
+                    with suppress(RecordingError), self._metadata(session_id) as metadata:
+                        metadata["status"] = "Partly deleted"
+                    return
+            self._connection.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+            self._columns.pop(session_id, None)
+            pending.pop(0)
+            room -= 1
+
+    def _reclaim(self, shrink: bool) -> None:
+        """Clear the log, which can still hold deleted rows, then shrink a file with a lot of unused space."""
+        with self._operation(write=True) as connection:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            size, pages, free = (connection.execute(f"PRAGMA {name}").fetchone()[0]
+                                 for name in ("page_size", "page_count", "freelist_count"))
+            if shrink and free * size >= _WORTH_SHRINKING and free * 10 >= pages:
+                # This needs free disk space. Without it, new recordings reuse the gaps.
+                with suppress(sqlite3.Error):
+                    connection.execute("VACUUM")
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def _count(self, table: str, session_id: str) -> int:
         with self._operation() as connection:
             self._require_session(connection, session_id)
@@ -441,10 +493,7 @@ class RecordStore:
         with RecordStore(path, self._key) as copy:
             damaged = copy.damaged_sessions()
             left_out = [session for session in copy.list_sessions() if session["id"] in damaged]
-            with copy._operation(write=True) as connection:
-                for table in ("outputs", "events", "lines", "sessions"):
-                    column = "id" if table == "sessions" else "session_id"
-                    connection.executemany(f"DELETE FROM {table} WHERE {column}=?", [(session_id,) for session_id in damaged])
+            copy.delete_sessions(damaged)
         return left_out
 
     def close(self) -> None:

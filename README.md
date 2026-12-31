@@ -2,15 +2,14 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
-**Version 0.8.3** asks about a host key that has changed type, checks before pasting several lines and fixes five smaller issues from a security review.
+**Version 0.8.4** lets you delete recordings for good and leave them out of a workspace export.
 
-- If a switch is replaced and its SSH host key is now a different type, such as Ed25519 instead of RSA, PiNT shows the saved and new fingerprints. Before, it kept retrying and never asked.
-- PiNT asks before pasting several lines at an ordinary prompt and removes control characters from pasted text. **Don't ask again** or **Settings** turns the question off.
-- A new workspace needs a passphrase that is not easily guessed. Existing workspaces still open.
-- Device and group names always appear as plain text, even if they contain HTML.
-- If PiNT is stopped part way through a transcript export, the next launch deletes the unencrypted part-file.
-- FTP and SFTP downloads are marked as coming from another computer, so macOS or Windows can warn you before opening them.
-- Saved passwords are left out if a profile is printed while debugging the app.
+- In **Recordings**, select one or several, from the full list or a search, and choose **Delete recording**. PiNT always asks first and keeps the recording of any open session.
+- Deleted data is overwritten in the recordings file and cleared from its log. A file with a lot of unused space gets smaller.
+- **Export workspace** asks whether to include recordings, so you can share a workspace without everything your devices have shown.
+- Workspace and recording formats have not changed.
+
+**Version 0.8.3** asks about a host key that has changed type, checks before pasting several lines and fixes five smaller issues from a security review. PiNT shows the saved and new fingerprints when a replaced switch has a different type of SSH host key, removes control characters from pasted text and refuses easily guessed passphrases for new workspaces. Names always appear as plain text, an interrupted transcript export is cleared at the next launch, FTP and SFTP downloads are marked as coming from another computer, and saved passwords are left out of printed profiles.
 
 **Version 0.8.2** fixes five faults in narrowed panes, separate windows and restored sessions. Long lines stay inside a narrowed pane, a host key question opens over the window showing that session, and a restored tab still connects after you add another login for the same device. Output that arrives while a pane changes width keeps its scroll region, and closing a session frees its memory.
 
@@ -26,10 +25,10 @@ PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Teln
 
 ## Downloads
 
-[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.8.3](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.3).
+[Download the latest stable release](https://github.com/ReeceRRG12/PiNT-Terminal/releases/latest) or [view version 0.8.4](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.4).
 
-- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.8.3-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.3/PiNT-Terminal-0.8.3-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
-- **Windows x64** · Download and run [PiNT-Terminal-0.8.3-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.3/PiNT-Terminal-0.8.3-Windows-x64.exe). This standalone executable includes Python and its runtime.
+- **macOS Apple Silicon** · Needs macOS 15.4 or later. Open [PiNT-Terminal-0.8.4-macOS-arm64.dmg](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.4/PiNT-Terminal-0.8.4-macOS-arm64.dmg), drag `PiNT Terminal.app` to Applications, then open it.
+- **Windows x64** · Download and run [PiNT-Terminal-0.8.4-Windows-x64.exe](https://github.com/ReeceRRG12/PiNT-Terminal/releases/download/v0.8.4/PiNT-Terminal-0.8.4-Windows-x64.exe). This standalone executable includes Python and its runtime.
 
 The Windows executable is unsigned. The Mac app uses an ad hoc signature and is not notarised. Finish active sessions and close an earlier version before opening the same workspace in this release. Platform coverage and remaining feature limits are documented below.
 
@@ -172,19 +171,28 @@ In **Recordings**, enter text and choose **Search all**. Search checks the reada
 
 Search is literal and case-insensitive. PiNT reads encrypted recordings in batches without creating a plaintext index. Large archives may take time to scan.
 
+### Delete recordings
+
+In **Recordings**, select one recording, or several with Shift for a range or Cmd on macOS and Ctrl on Windows for individual rows. Then choose **Delete recording**. PiNT always asks first, and deleting cannot be undone. The list shows the newest first, so a range is an easy way to clear old recordings.
+
+It works on search results too. If a device printed a password, search for it and delete the recordings that contain it.
+
+A recording is kept while its session is open, so close the tab first. Exports, transcripts and backups you have already made keep their copies.
+
 ## Included
 
 - A searchable vault of groups and devices, with SSH, Telnet, Serial, FTP and SFTP profiles and tags. Each group can store a standard username, password and SSH key path for network devices.
 - Two groups of terminal tabs and separate windows with ANSI colour, cursor movement, alternate screens, keyboard input, selection, copy and paste.
 - Disk-backed terminal scrollback with no fixed historical row limit. Only the active screen and visible historical rows are kept by the renderer. Available disk space is the practical limit.
 - Encrypted output recordings which remain readable after disconnecting or restarting the application. Raw transcripts can be exported explicitly.
+- Permanent deletion of recordings, one or several at a time, from the full list or search results.
 - Select all and Find in terminal sessions and recordings, using Cmd+A/Cmd+F on macOS or Ctrl+A/Ctrl+F on Windows. Search covers terminal scrollback or the complete selected recording, with Previous/Next and wrapping navigation.
 - SSH keepalives, cancellable reconnect backoff and manual reconnect. Automatic reconnect stops when the login fails, the device does not open a terminal or it ends the session, so a saved password is not sent again and again. Input is never queued for replay across connections.
 - SSH password, unencrypted private-key file and SSH-agent authentication. A key chosen for a device is tried first, then its saved password or, if it has none, the keys in your SSH agent. With no chosen key, a saved password is tried before any keys. If a device refuses that password but accepts a key, PiNT tries keys first for it until you close the app. A refused password is sent only once per connection. If the device offers a second kind of password login, PiNT tries that when you reconnect. PiNT waits up to 20 seconds in total for the SSH agent to bind the session, list its keys and sign the login. If the agent times out, PiNT continues with any remaining login options. PiNT uses only the settings saved for each device and does not read `~/.ssh/config`. For older devices, it also accepts DSA host keys, SHA-1 signatures, `diffie-hellman-group1-sha1`, `diffie-hellman-group-exchange-sha1` and CBC ciphers, but only as a last choice. Unknown keys require fingerprint approval. Changed keys show the saved and new fingerprints and require explicit approval before replacement. Revoked keys remain blocked.
 - Show/Hide password controls in group and custom-device settings. Passwords start masked and remain encrypted in the workspace.
 - Dual-pane local/remote browsing, queued uploads and downloads, new remote folders, progress and cancellation. Click the Modified column to sort by date in either direction. Downloads use a temporary file and replace the destination only after success. When FTP or SFTP reports a positive size, PiNT refuses to replace the local file with a shorter download. A file that is still growing, such as a live log, is saved over SFTP up to the size it had when the download started.
 - A manually started, read-only TFTP host serving a selected folder. Defaults to localhost on UDP 1069. Files outside the root and symbolic links are rejected.
-- Portable encrypted workspace export/import, including profiles, trusted host keys, window settings and recordings.
+- Portable encrypted workspace export/import, including profiles, trusted host keys, window settings and, if you choose, recordings.
 
 ## First use
 
@@ -192,7 +200,7 @@ Search is literal and case-insensitive. PiNT reads encrypted recordings in batch
 2. For a one-off console use **Serial quick connect**. To save a device, choose **New group** for a site or project, then **Add device to group**. Choose the protocol and enter the network or serial details.
 3. New network devices select **Use group credentials**. To override the defaults, edit the device and choose **Custom credentials**. Select a device and connect. For the first SSH/SFTP connection, verify the fingerprint before approving its key. Telnet and serial login remain interactive.
 4. Revisit completed output under **Recordings**. It is paginated by received chunks; the readable view interprets backspaces, carriage returns and line-editing controls, and hides formatting/control strings. Export retains the original text stream and control sequences.
-5. Use **Export workspace** to create a `.pintbundle`. Import it on another device using the same passphrase.
+5. Use **Export workspace** to create a `.pintbundle`. PiNT asks whether to include recordings. Import it on another device using the same passphrase.
 
 Use **Lock & close** to disconnect, save and close the application. Reopening requires the workspace passphrase. PiNT restores the window size and selected section unless you saved a terminal layout. If the workspace cannot be saved, for example because its drive was removed, you can save a copy of your devices and settings elsewhere or close anyway. Saved profiles move between devices; live network connections and remote shell processes do not migrate.
 
@@ -227,15 +235,17 @@ There is no cloud service or passphrase recovery. Back up exported bundles and k
 
 PiNT checks each recording for unreadable data and gaps in the sequence of output, events and scrollback rows. Export lists affected recordings and leaves them in the original workspace. Import refuses a bundle with these gaps. A missing final row alone leaves no gap to detect because the format stores no final row count.
 
+Deleting a recording overwrites it in the recordings file and clears it from the SQLite log. If PiNT is stopped just as this finishes, the log is cleared the next time the workspace is opened and closed. If it is stopped earlier, the recording stays in the list as **Partly deleted** and can be deleted again. An SSD can keep old blocks for a while, but recordings are always encrypted. The file gets smaller when at least 16 MB and a tenth of it is unused and no session is open. Until then, new recordings use that space. Deleting needs a few megabytes of free disk space.
+
 Private key files are referenced by path and are not embedded in exports. Re-select them on another device or use its SSH agent. Trusted keys are encrypted in the workspace and are only held in memory while the app is open.
 
 Typed input is not recorded separately. Any text echoed by the remote device, including a password or secret which it prints, is part of the recording. Raw transcript exports are deliberately unencrypted. PiNT writes each transcript in a private temporary folder beside the destination and replaces the destination only when the export succeeds. If PiNT is stopped part way through, the next launch deletes that folder. Telnet, FTP and TFTP do not encrypt network traffic.
 
 ## Current limits
 
-- Release validation covers macOS Apple Silicon and Windows x64, using synthetic workspaces and loopback services. The Windows release workflow pins the runtime to match the bundled notices and checks the standalone executable before upload. Native Windows ARM64, Intel macOS, conventional Windows x64 hardware and real network-device compatibility remain unverified. See `docs/PLATFORM_ACCEPTANCE.md` and the release notes for version-specific evidence.
+- Release validation covers macOS Apple Silicon and Windows x64, using synthetic workspaces and loopback services. The Windows release workflow pins the runtime to match the bundled notices and checks the standalone executable before upload. Native Windows ARM64, Intel macOS and conventional Windows x64 hardware remain unverified. On real equipment, only SSH from a Mac to a Cisco switch and a Ruckus switch has been checked, in 0.8.3. See `docs/PLATFORM_ACCEPTANCE.md` and the release notes for version-specific evidence.
 - The terminal is based on pyte with additional alternate-screen and history handling. It is not a full xterm implementation, and ignores control sequences it does not support. Mouse reporting, complex IME behaviour, terminal graphics and full Unicode/reflow compatibility are not claimed.
-- The recording reader is a paged CLI transcript, not a full-screen or timed replay. Page boundaries may repeat the unfinished line as context. Opening a late search match in a very large recording can take a few seconds while earlier control state is reconstructed. Pages already passed then open quickly. New recordings save the terminal width, so commands that wrapped at the window edge read correctly. Recordings made with 0.7.1 or earlier have no saved width, so long commands in them can look garbled. Preview lines are bounded to 16,384 display columns and 64 code points per cell. Longer lines are split and marked, or cut short and marked in recordings with no saved width. Raw output remains intact. Find and Copy use this readable representation. Retention controls and recording deletion remain pending.
+- The recording reader is a paged CLI transcript, not a full-screen or timed replay. Page boundaries may repeat the unfinished line as context. Opening a late search match in a very large recording can take a few seconds while earlier control state is reconstructed. Pages already passed then open quickly. New recordings save the terminal width, so commands that wrapped at the window edge read correctly. Recordings made with 0.7.1 or earlier have no saved width, so long commands in them can look garbled. Preview lines are bounded to 16,384 display columns and 64 code points per cell. Longer lines are split and marked, or cut short and marked in recordings with no saved width. Raw output remains intact. Find and Copy use this readable representation. PiNT never deletes old recordings by itself.
 - Reconnect creates a fresh remote session. It cannot restore a lost shell process; use a remote multiplexer when that is required. Telnet cannot reliably distinguish logout from a device closing the connection, so PiNT treats both as the end of the session. It does the same when the connection resets while you are typing and the device is responding. Automatic reconnect covers lost connections and is a per-profile choice.
 - Serial profiles depend on the operating system exposing a serial port. Tests use virtual or simulated ports. Physical USB adapters and specific appliances still need hardware checks.
 - SSH MFA prompts, encrypted private-key passphrase prompts, a shared identity/keychain UI, jump hosts, forwarding and snippets are pending.
@@ -261,7 +271,7 @@ Keep credentials, secrets, client and network identifiers, raw transcripts and s
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.8.3 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.8.4 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.
