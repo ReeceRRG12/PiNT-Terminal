@@ -26,8 +26,11 @@ Tick the checks you tried in your own copy. A tick means you tried the check. Re
 - [ ] **12 SFTP.** Did listings and file transfers work? Record the direction, any size or hash comparison and the result of any cancellation.
 - [ ] **13 FTP.** Record the same details separately, including any listing issues.
 - [ ] **14 TFTP.** Did the device retrieve the intended binary file from the selected folder? Note any checks of read-only access or stopping the server.
-- [ ] **15 Workspace.** Did an encrypted backup open on the other platform? Were profiles and recordings readable? Note the source and destination operating systems.
+- [ ] **15 Workspace.** Did an encrypted backup open on the other platform? Were profiles and recordings readable? Note the source and destination operating systems. From 0.8.4, note whether you included recordings.
 - [ ] **16 Installed app.** Did launch, ordinary user access, menus and clipboard work? A result for macOS 15.4 is useful if you have one.
+- [ ] **17 Paste several lines (0.8.3 or later).** Did PiNT ask before sending? Did **Cancel** send nothing and **Paste** send every line once? It doesn't ask if the device takes pasted text as one block, so note if you saw no question.
+- [ ] **18 Delete recordings (0.8.4 or later).** Did PiNT ask first and delete only what you selected? Could you still read the others? Note the size, the time taken and whether the disk was local, external or on a network. Deleting can't be undone, so use recordings you don't need.
+- [ ] **19 Update.** Which version did you update from? Did your workspace open with its devices, logins, recordings and any saved layout?
 
 ## Results template
 

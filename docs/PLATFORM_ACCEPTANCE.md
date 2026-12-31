@@ -2,7 +2,7 @@
 
 ## 0.8.4 regression checks
 
-On 31 December 2026 the full macOS offscreen suite passed **837 tests and 64 subtests** with two skips for Windows alternate data streams. All runs used isolated workspaces and invented recordings.
+On 31 December 2026 the full macOS offscreen suite passed **837 tests and 64 subtests** with two skips for Windows alternate data streams. It passed on macOS 27.3 and on GitHub's macOS 26.7.3 runner. All runs used isolated workspaces and invented recordings.
 
 - **Nothing left behind** · After deleting, none of a recording's encrypted rows were in the recordings file or its log. Other recordings were unchanged.
 - **Stopped part way** · Killed the process at 14 different moments and at four exact points while it cleared the log and shrank the file. The workspace opened every time and other recordings were intact. An unfinished recording kept a readable start and could be deleted again.
@@ -11,8 +11,10 @@ On 31 December 2026 the full macOS offscreen suite passed **837 tests and 64 sub
 - **Low disk space** · On a small disk image, deleting worked with 6 MB free. With 3 MB or less it stopped with a message about disk space and could be repeated later.
 - **Older versions** · The 0.7.6 code opened, read and added to a workspace after deletions, and imported exports made with and without recordings.
 - **Screens** · The Recordings page and both questions were readable in all four colour schemes at 1100 × 720 on macOS. The new tests also passed in a real Mac window. Nothing was cut off at simulated 125% scaling.
+- **Installed app** · After release, the website's download replaced 0.7.6 on the maintainer's Mac, running macOS 27.3. It matched the published app and opened the existing workspace with its devices, logins and recordings. Deleting a recording and **Lock & close** worked, and choosing **No** kept the session running. After unlocking, the saved tabs came back disconnected. Moving a window between displays at 2x and 1x scaling worked. When a display was unplugged, a separate window moved to another one and kept working.
+- **Real switches** · That Mac connected over SSH to a Ruckus switch and an HP switch at the same time, using saved logins. PiNT asked before trusting the HP switch's new key. Long output, copy and paste, idle sessions, the split view, pop-out and docking worked. PiNT asked before pasting three lines. **Cancel** sent nothing and **Paste** sent all three. When another login made a switch end a session, **Reconnect** opened it again. The installed PiNT Desktop 2.1.2 also opened a switch in Terminal over SSH, and cancelling its request opened no session.
 
-The hosted Windows x64 suite passed **828 tests and 64 subtests** with 11 skips. Native Windows checks at 125% scaling selected two recordings with Ctrl, kept them after **No** and deleted them after **Yes**. That took 1.4 seconds, and the recordings file went down by 48 MB. Both questions fitted the screen, and exports with and without recordings held the right files. See the [validation matrix](VALIDATION.md) and [0.8.4 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.4) for package evidence and outstanding field checks.
+The hosted Windows x64 suite passed **828 tests and 64 subtests** with 11 skips. Native Windows checks at 125% scaling selected two recordings with Ctrl, kept them after **No** and deleted them after **Yes**. That took 2.3 seconds in the final run, and the recordings file went down by 48 MB. Both questions fitted the screen, and exports with and without recordings held the right files. See the [validation matrix](VALIDATION.md) and [0.8.4 release notes](https://github.com/ReeceRRG12/PiNT-Terminal/releases/tag/v0.8.4) for package evidence and outstanding field checks.
 
 ## 0.8.3 regression checks
 
