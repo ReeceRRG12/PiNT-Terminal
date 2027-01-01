@@ -332,26 +332,28 @@
   },
   {
     "name": "OpenSSL",
-    "version": "3.6.2",
+    "version": "3.0.19",
     "platforms": [
       "macOS"
     ],
     "source_urls": [
-      "https://github.com/openssl/openssl/tree/openssl-3.6.2"
+      "https://github.com/openssl/openssl/tree/openssl-3.0.19"
     ],
     "license": "Apache-2.0",
     "notice_files": [
       "licenses/openssl@3/LICENSE.txt"
-    ]
+    ],
+    "licence_source_url": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.0.19/LICENSE.txt"
   },
   {
     "name": "mpdecimal",
-    "version": "4.0.1",
+    "version": "4.0.0",
     "platforms": [
       "macOS"
     ],
     "source_urls": [
-      "https://www.bytereef.org/mpdecimal/index.html"
+      "https://www.bytereef.org/mpdecimal/index.html",
+      "https://www.bytereef.org/software/mpdecimal/releases/mpdecimal-4.0.0.tar.gz"
     ],
     "license": "BSD-2-Clause",
     "notice_files": [
@@ -360,33 +362,37 @@
   },
   {
     "name": "zstd",
-    "version": "1.6.0",
+    "version": "1.5.7",
     "platforms": [
       "macOS"
     ],
     "source_urls": [
-      "https://github.com/facebook/zstd/tree/v1.6.0"
+      "https://github.com/facebook/zstd/tree/v1.5.7"
     ],
     "license": "BSD-3-Clause OR GPL-2.0-only",
     "notice_files": [
       "licenses/zstd/LICENSE",
       "licenses/zstd/COPYING"
+    ],
+    "licence_source_urls": [
+      "https://raw.githubusercontent.com/facebook/zstd/v1.5.7/LICENSE",
+      "https://raw.githubusercontent.com/facebook/zstd/v1.5.7/COPYING"
     ]
   },
   {
     "name": "liblzma (XZ Utils)",
-    "version": "5.8.5",
+    "version": "5.2.3",
     "platforms": [
       "macOS"
     ],
     "source_urls": [
-      "https://github.com/tukaani-project/xz/tree/v5.8.5"
+      "https://github.com/tukaani-project/xz/tree/v5.2.3"
     ],
-    "license": "0BSD",
+    "license": "Public domain (liblzma); see COPYING",
     "notice_files": [
-      "licenses/xz/COPYING",
-      "licenses/xz/COPYING.0BSD"
-    ]
+      "licenses/xz/COPYING"
+    ],
+    "licence_source_url": "https://raw.githubusercontent.com/tukaani-project/xz/v5.2.3/COPYING"
   },
   {
     "name": "OpenSSL",
@@ -470,12 +476,12 @@
   },
   {
     "name": "SQLite",
-    "version": "3.55.0",
+    "version": "3.50.4",
     "platforms": [
       "macOS"
     ],
     "source_urls": [
-      "https://www.sqlite.org/"
+      "https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip"
     ],
     "license": "Public domain",
     "notice_files": [

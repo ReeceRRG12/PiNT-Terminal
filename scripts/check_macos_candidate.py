@@ -9,14 +9,13 @@ from pathlib import Path
 import platform
 import sqlite3
 import ssl
-import sys
 import tomllib
 
 from PyInstaller.archive.readers import CArchiveReader
 from PySide6.QtCore import qVersion
 
 
-def check(app, *, pilot=False):
+def check(app):
     if not __debug__:
         raise RuntimeError("Release checks require normal Python")
     release = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
@@ -36,15 +35,15 @@ def check(app, *, pilot=False):
             native[name] = "unverified"
     runtime = {"CPython": platform.python_version(), "Qt runtime": qVersion(),
                "PyInstaller bootloader and runtime hooks": version("PyInstaller")}
-    for component in json.loads((notices / "components.json").read_text()):
+    components = json.loads((notices / "components.json").read_text())
+    mac = [c["name"] for c in components if "macOS" in c["platforms"]]
+    assert all(mac.count(name) == 1 for name in native), "Missing or duplicate native notice"
+    for component in components:
         if "macOS" not in component["platforms"]:
             continue
         for path in component["notice_files"]:
             assert (notices / path).is_file(), path
         name = component["name"]
-        if name in native and pilot and native[name] != component["version"]:
-            print(f"::warning::Pilot only. Reconcile {name} ({native[name]}) before distribution.")
-            continue
         actual = native.get(name) or runtime.get(name) or version(name)
         assert actual == component["version"], (name, actual, component["version"])
 
@@ -67,4 +66,4 @@ def check(app, *, pilot=False):
 
 
 if __name__ == "__main__":
-    check(Path("dist/PiNT Terminal.app"), pilot=sys.argv[1:] == ["--pilot"])
+    check(Path("dist/PiNT Terminal.app"))

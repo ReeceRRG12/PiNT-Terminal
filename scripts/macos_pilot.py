@@ -213,6 +213,7 @@ def package(work, conf, version, targets):
     sums = run("shasum", "-a", "256", dmg.name, cwd=out)
     (out / "SHA256SUMS.txt").write_text(sums)
     run("shasum", "-a", "256", "-c", "SHA256SUMS.txt", cwd=out)
+    print("Verified DMG SHA-256", hashlib.sha256(dmg.read_bytes()).hexdigest())
     outer = Path("private-pilot.dmg")
     run("hdiutil", "create", "-srcfolder", out, "-volname", "Private PiNT pilot",
         "-format", "UDZO", "-encryption", "AES-256", "-stdinpass", outer,

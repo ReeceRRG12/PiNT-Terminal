@@ -1,5 +1,5 @@
-SQLite 3.55.0
-Source: https://www.sqlite.org/
+SQLite 3.50.4
+Source: https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip (sqlite3.h)
 
 /*
 ** 2001-09-15

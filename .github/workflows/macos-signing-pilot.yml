@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       release_sha:
-        description: Full reviewed Terminal main commit for the Apple Silicon pilot
+        description: Full reviewed Terminal main commit for the Apple Silicon candidate
         type: string
         required: true
 
@@ -41,7 +41,7 @@ jobs:
           python -m pip check
           QT_QPA_PLATFORM=offscreen python -m pytest -q
           python -m PyInstaller --clean --distpath dist "PiNT Terminal.spec"
-          python -B scripts/check_macos_candidate.py --pilot
+          python -B scripts/check_macos_candidate.py
       - name: Archive candidate preserving symlinks
         run: |
           ditto -c -k --sequesterRsrc --keepParent "dist/PiNT Terminal.app" candidate.zip

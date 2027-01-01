@@ -2,6 +2,8 @@
 
 PiNT Terminal is a Python desktop app for macOS and Windows. It brings SSH, Telnet and serial sessions, encrypted recordings, a device vault and file transfers into one workspace.
 
+**0.8.5 is in preparation.** It updates the bundled library notices and adds protected signing and notarization for the Apple Silicon app and disk image. The public downloads below remain at 0.8.4.
+
 **Version 0.8.4** lets you delete recordings for good and leave them out of a workspace export.
 
 - In **Recordings**, select one or several, from the full list or a search, and choose **Delete recording**. PiNT always asks first and keeps the recording of any open session.
@@ -271,7 +273,7 @@ Keep credentials, secrets, client and network identifiers, raw transcripts and s
 python -m pytest -q
 python -m pint_terminal --demo --screenshot artifacts/hosts.png
 python -m pip install -e '.[build]'
-python -m PyInstaller --noconfirm --clean --distpath dist/0.8.4 "PiNT Terminal.spec"
+python -m PyInstaller --noconfirm --clean --distpath dist/0.8.5 "PiNT Terminal.spec"
 ```
 
 On Windows, use `"PiNT Terminal Windows.spec"` in the packaging command to build the self-contained EXE. The original specification produces a macOS app bundle or a Windows folder build. The manual validation workflow produces validation archives. The separate Windows release workflow uses CPython 3.14.8 x64 and `requirements-verified-windows.txt`, verifies the runtime against the bundled notices, and produces a tested EXE artifact for explicit release publication.

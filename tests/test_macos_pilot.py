@@ -27,6 +27,8 @@ class PilotTests(unittest.TestCase):
         self.assertNotIn("write", workflow)
         build, sign = workflow.split("\n  sign:")
         self.assertNotIn("secrets.", build)
+        self.assertIn("python -B scripts/check_macos_candidate.py\n", build)
+        self.assertNotIn("--pilot", build)
         self.assertIn("environment: macos-signing-pilot", sign)
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", sign)), set(pilot.KEYS))
         for action in re.findall(r"uses: (\S+)", workflow):

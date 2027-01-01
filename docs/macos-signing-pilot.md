@@ -1,7 +1,7 @@
 # PiNT Terminal signing pilot
 
 Adapted from PiNT Desktop 561ac3742f5e364a663b11c12cd4fc9a1a000cd6.
-Keep the existing version for private testing only. Never replace published
+Use a fresh version for each release candidate. Never replace published
 assets or tags. This workflow has read-only repository permissions and no
 release, publishing or website step.
 
@@ -28,11 +28,9 @@ Disable debug logging.
    signing job for that same SHA. Logs, artifact metadata and the unsigned
    candidate ZIP are public. Use only public source and resources.
 2. The Apple Silicon builder uses CPython 3.14.4, Qt Essentials and the
-   Terminal spec. Hosted native libraries can differ from the local release
-   runtime. Pilot warnings are a distribution block. Before any public build,
-   reconcile the bundled libraries and notices, run
-   `python scripts/check_macos_candidate.py` without `--pilot` on the exact build,
-   and repeat the release checks with a newly approved version.
+   Terminal spec. The builder runs `python scripts/check_macos_candidate.py`
+   before upload. Missing or mismatched runtime notices block signing.
+   Compare the final DMG SHA-256 in the job log with the unpacked file.
 3. The fresh signer checks the candidate before importing the identity.
    The CPython and Qt Widgets app uses no JIT or WebEngine. Keep hardened
    runtime and library validation enabled with no exception entitlements.

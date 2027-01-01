@@ -1,6 +1,6 @@
 # Third-party notices
 
-PiNT Terminal 0.8.4 includes the following runtime software.
+PiNT Terminal 0.8.5 includes the following runtime software.
 The upstream copyright and licence texts are in `licenses/`.
 
 - CPython: 3.14.4 on macOS and 3.14.8 on Windows.
@@ -23,9 +23,11 @@ The Qt and PySide licence texts were obtained from their official source
 repositories at tag `v6.12.0`. Qt attribution copyright and licence blocks were
 retained from the official Qt 6.12.0 documentation, with their source links.
 The corresponding full licence texts came from the official SPDX licence data.
-The Windows native runtime versions are recorded in the CPython 3.14.8 source;
-its OpenSSL and SQLite versions also match the packaged DLLs. The macOS native
-library notices came from the installed runtime packages.
+The Windows native runtime versions are recorded in the CPython 3.14.8 source.
+Its OpenSSL and SQLite versions also match the packaged DLLs. The macOS native
+library versions refer to the Apple Silicon build made with the hosted CPython
+3.14.4 runtime. Their notices come from the upstream releases linked in
+`components.json`. The SQLite notice is from the opening of `sqlite3.h`.
 
 The upstream cryptography software bills of materials are retained in
 `sbom/cryptography/`. They record the components used within its native extension.
