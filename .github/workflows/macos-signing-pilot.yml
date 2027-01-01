@@ -1,0 +1,89 @@
+name: Protected macOS signing
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Full reviewed Terminal main commit for the Apple Silicon pilot
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-signing-pilot
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'ReeceRRG12/PiNT-Terminal' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'ReeceRRG12' && github.triggering_actor == 'ReeceRRG12' &&
+      github.run_attempt == '1' &&
+      inputs.release_sha == github.sha
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.14.4'
+          architecture: arm64
+      - name: Build and check the public unsigned candidate without secrets
+        run: |
+          # Match the local release venv. Exclude the full Qt and WebEngine validation extras.
+          grep -Ev '^(PySide6|PySide6_Addons|PySide6_Pdf|PySide6_WebEngine)==' requirements-verified-macos.txt > "$RUNNER_TEMP/terminal.txt"
+          python -m pip install -r "$RUNNER_TEMP/terminal.txt"
+          python -m pip install --no-deps --no-build-isolation -e .
+          python -m pip check
+          QT_QPA_PLATFORM=offscreen python -m pytest -q
+          python -m PyInstaller --clean --distpath dist "PiNT Terminal.spec"
+          python -B scripts/check_macos_candidate.py --pilot
+      - name: Archive candidate preserving symlinks
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent "dist/PiNT Terminal.app" candidate.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-candidate-arm64
+          path: candidate.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    if: github.run_attempt == '1' && github.triggering_actor == 'ReeceRRG12' && github.ref == 'refs/heads/main' && inputs.release_sha == github.sha
+    environment: macos-signing-pilot
+    runs-on: macos-15
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-candidate-arm64
+          path: input
+      - name: Inspect candidate without credentials
+        run: |
+          ditto -x -k input/candidate.zip extracted
+          /usr/bin/python3 -I -B scripts/macos_pilot.py inspect
+      - name: Sign, notarize and seal
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          PILOT_ARCHIVE_PASSWORD: ${{ secrets.PILOT_ARCHIVE_PASSWORD }}
+        run: /usr/bin/python3 -I -B scripts/macos_pilot.py sign
+      - name: Launch the copy from the verified DMG after credential cleanup
+        run: /usr/bin/python3 -I -B scripts/macos_pilot.py smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: encrypted-pilot-arm64-${{ github.run_id }}
+          path: private-pilot.dmg
+          if-no-files-found: error
+          retention-days: 1
